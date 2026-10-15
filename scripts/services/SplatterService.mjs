@@ -156,17 +156,40 @@ export function spawnSplatter(opts) {
             swingTheta
         }, rng);
 
-        if (floorSpecs.immediateSmears.length > 0 || floorSpecs.immediatePuddles.length > 0) {
-            _bakeImmediateSpecs(floorSpecs, rng);
-        }
-
         const now = _now();
         for (const slice of floorSpecs.growingSlices) {
+            const delayMs = slice.delayMs || 0;
+            const durationMs = slice.durationMs || 220;
             _activeSlices.push({
                 ...slice,
-                startTime: now + (slice.delayMs || 0),
-                frame: -Math.round((slice.delayMs || 0) / 16),
-                maxFrames: Math.max(2, Math.round((slice.durationMs || 100) / 16))
+                animKind: "slice",
+                startTime: now + delayMs,
+                frame: -Math.round(delayMs / 16.67),
+                maxFrames: Math.max(4, Math.round(durationMs / 16.67))
+            });
+        }
+
+        for (const pud of floorSpecs.immediatePuddles) {
+            const delayMs = pud.delayMs || 0;
+            const durationMs = pud.durationMs || 320;
+            _activeSlices.push({
+                ...pud,
+                animKind: "puddle",
+                startTime: now + delayMs,
+                frame: -Math.round(delayMs / 16.67),
+                maxFrames: Math.max(8, Math.round(durationMs / 16.67))
+            });
+        }
+
+        for (const sm of floorSpecs.immediateSmears) {
+            const delayMs = sm.delayMs || 0;
+            const durationMs = sm.durationMs || 240;
+            _activeSlices.push({
+                ...sm,
+                animKind: "smear",
+                startTime: now + delayMs,
+                frame: -Math.round(delayMs / 16.67),
+                maxFrames: Math.max(6, Math.round(durationMs / 16.67))
             });
         }
     }

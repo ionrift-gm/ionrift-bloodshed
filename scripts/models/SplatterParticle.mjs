@@ -535,14 +535,14 @@ export function buildGrowingSliceSpec(opts, rng = Math.random) {
                 });
             }
 
-            if (rng() < Math.min(0.95, mistDensity * 1.05)) {
-                const mistDots = Math.max(1, Math.round((1 + Math.floor(rng() * 3)) * mistDensity));
+            if (rng() < Math.min(0.75, mistDensity * 0.65)) {
+                const mistDots = Math.max(1, Math.round((1 + Math.floor(rng() * 2)) * mistDensity * 0.65));
                 for (let m = 0; m < mistDots; m++) {
                     const mSide = rng() < 0.78 ? side : -side;
-                    const mDist = w + 2.0 + Math.pow(rng(), 1.4) * (10 + 9 * mistDensity);
-                    let mx = px + nx * mSide * mDist + (rng() - 0.5) * 4;
-                    let my = py + ny * mSide * mDist + (rng() - 0.5) * 4;
-                    const mr = 0.65 + rng() * 1.35;
+                    const mDist = w + 1.2 + Math.pow(rng(), 1.4) * (4.5 + 4.0 * mistDensity);
+                    let mx = px + nx * mSide * mDist + (rng() - 0.5) * 2.5;
+                    let my = py + ny * mSide * mDist + (rng() - 0.5) * 2.5;
+                    const mr = 0.65 + rng() * 1.25;
 
                     if (walls.length > 0) {
                         const dHit = raycastWallSegments(px, py, mx, my, walls);
@@ -554,7 +554,7 @@ export function buildGrowingSliceSpec(opts, rng = Math.random) {
                     }
 
                     satellites.push({
-                        t: Math.min(1, t + rng() * 0.08),
+                        t: Math.min(1, t + 0.04 + rng() * 0.10),
                         kind: "dot",
                         x: mx,
                         y: my,
@@ -699,7 +699,7 @@ export function createWeaponFloorSignatureSpecs(opts, rng = Math.random) {
                 mistSide: swingParity,
                 includeMist: true,
                 mistDensity: weightCfg.mistDensity,
-                delayMs: s * (16 + rng() * 14),
+                delayMs: s * (22 + rng() * 18),
                 durationMs: SLICE_GROW_DURATION_MS
             }, rng));
         }
@@ -715,12 +715,17 @@ export function createWeaponFloorSignatureSpecs(opts, rng = Math.random) {
         immediateSmears.push({
             x: entryClamped.x,
             y: entryClamped.y,
+            originX: x,
+            originY: y,
             headR: 1.4 + weightCfg.mult * (0.9 + rng() * 0.5),
             smearDist: 4.0 + rng() * 3.5,
             angle: entryClamped.hit ? entryClamped.hit.normalAngle : (angle + Math.PI + (rng() - 0.5) * 0.35),
             color: palette.dark,
             alpha: 0.88,
-            withBeads: false
+            withBeads: false,
+            delayMs: 18,
+            durationMs: 220,
+            seed: Math.floor(rng() * 0x7fffffff)
         });
 
         const exitStart = tokenRadius * (0.72 + rng() * 0.12);
@@ -798,7 +803,7 @@ export function createWeaponFloorSignatureSpecs(opts, rng = Math.random) {
                 includeMist: false,
                 mistDensity: 0,
                 envelopeMode: "pierce",
-                delayMs: 14,
+                delayMs: 24,
                 durationMs: SLICE_GROW_DURATION_MS
             }, rng));
         }
@@ -820,19 +825,34 @@ export function createWeaponFloorSignatureSpecs(opts, rng = Math.random) {
             immediatePuddles.push({
                 x: clamped.x,
                 y: clamped.y,
+                originX: x + Math.cos(spreadA) * (tokenRadius * 0.25),
+                originY: y + Math.sin(spreadA) * (tokenRadius * 0.25),
                 r: pr,
                 angle: clamped.hit ? clamped.hit.normalAngle : spreadA,
-                palette
+                palette,
+                delayMs: c * 28 + Math.floor(rng() * 25),
+                durationMs: 320 + Math.floor(rng() * 110),
+                seed: Math.floor(rng() * 0x7fffffff)
             });
         }
     }
 
     // Add wall-impact roll-back pools from any slices/jets that collided with a wall
     for (const slice of growingSlices) {
-        if (Array.isArray(slice.wallPool)) {
-            immediatePuddles.push(...slice.wallPool);
-        } else if (slice.wallPool) {
-            immediatePuddles.push(slice.wallPool);
+        const pools = Array.isArray(slice.wallPool)
+            ? slice.wallPool
+            : (slice.wallPool ? [slice.wallPool] : []);
+        const tipPt = slice.spinePts?.[slice.spinePts.length - 1];
+        for (let pIdx = 0; pIdx < pools.length; pIdx++) {
+            const wp = pools[pIdx];
+            immediatePuddles.push({
+                ...wp,
+                originX: tipPt ? tipPt.x : wp.x,
+                originY: tipPt ? tipPt.y : wp.y,
+                delayMs: (slice.delayMs || 0) + Math.round((slice.durationMs || SLICE_GROW_DURATION_MS) * 0.65) + pIdx * 24,
+                durationMs: 240,
+                seed: Math.floor(rng() * 0x7fffffff)
+            });
         }
     }
 
@@ -855,12 +875,17 @@ export function createWeaponFloorSignatureSpecs(opts, rng = Math.random) {
         immediateSmears.push({
             x: clampedU.x,
             y: clampedU.y,
+            originX: x + Math.cos(uAngle) * (tokenRadius * 0.18),
+            originY: y + Math.sin(uAngle) * (tokenRadius * 0.18),
             headR,
             smearDist,
             angle: smearAngle,
             color: pickPaletteTone(palette, rng),
             alpha: 0.88 + rng() * 0.10,
-            withBeads: !isDrip && smearDist > headR * 1.5
+            withBeads: !isDrip && smearDist > headR * 1.5,
+            delayMs: 25 + u * 35 + Math.floor(rng() * 30),
+            durationMs: 260 + Math.floor(rng() * 80),
+            seed: Math.floor(rng() * 0x7fffffff)
         });
     }
 
@@ -972,12 +997,29 @@ export function createSplatterBurstParticles(opts, maxCount = 150, rng = Math.ra
             }
 
             let allowUnderToken = !weightCfg.isGraze && (i % 4 === 1 || rng() < 0.16);
+            const z0 = 9 + rng() * 8;
+            const vz0 = zVel + 1.1;
+            const airSteps = Math.max(12, Math.ceil(((vz0 - 0.15) + Math.sqrt(Math.max(0, (vz0 - 0.15) * (vz0 - 0.15) + 2 * 0.30 * z0))) / 0.30));
+            const dragSum = 0.958 * (1 - Math.pow(0.958, airSteps)) / (1 - 0.958);
             const spawnDist = allowUnderToken
-                ? tokenRadius * (0.18 + rng() * 0.62)
-                : tokenRadius * (0.86 + rng() * 0.28);
-            const effectiveSpeed = allowUnderToken ? speed * (0.35 + rng() * 0.35) : speed;
+                ? tokenRadius * (0.14 + rng() * 0.32)
+                : tokenRadius * (0.22 + rng() * 0.32);
+            const minClearance = tokenRadius * (0.86 + rng() * 0.44);
             let spawnX = x + Math.cos(spawnAngle) * spawnDist;
             let spawnY = y + Math.sin(spawnAngle) * spawnDist;
+
+            let effectiveSpeed;
+            if (allowUnderToken) {
+                effectiveSpeed = Math.max(0.75, (tokenRadius * (0.24 + rng() * 0.46)) / dragSum);
+            } else {
+                const targetDist = minClearance + speed * (5.5 + rng() * 5.0);
+                const dx0 = spawnX - x;
+                const dy0 = spawnY - y;
+                const proj = dx0 * Math.cos(dir) + dy0 * Math.sin(dir);
+                const perpSq = Math.max(0, dx0 * dx0 + dy0 * dy0 - proj * proj);
+                const reqTravel = Math.max(10, Math.sqrt(Math.max(0, targetDist * targetDist - perpSq)) - proj);
+                effectiveSpeed = reqTravel / dragSum;
+            }
             let vx = Math.cos(dir) * effectiveSpeed;
             let vy = Math.sin(dir) * effectiveSpeed;
 
@@ -1003,6 +1045,7 @@ export function createSplatterBurstParticles(opts, maxCount = 150, rng = Math.ra
                 phase: "air",
                 isShrapnel: true,
                 allowUnderToken,
+                minClearance,
                 walls,
                 shapeKind,
                 bounces: 0,
@@ -1014,10 +1057,10 @@ export function createSplatterBurstParticles(opts, maxCount = 150, rng = Math.ra
                 y: spawnY,
                 vx,
                 vy,
-                z: 5 + rng() * 6,
-                vz: zVel,
-                life: -Math.floor(rng() * 3),
-                maxLife: 70,
+                z: z0,
+                vz: vz0,
+                life: -Math.floor(rng() * 5),
+                maxLife: 85,
                 size: shardRadius,
                 alpha: 0.96,
                 color,
@@ -1057,32 +1100,50 @@ export function createSplatterBurstParticles(opts, maxCount = 150, rng = Math.ra
             speed = (1.2 + Math.pow(rng(), 0.75) * 2.5 + progress * 1.1) * weightCfg.speedMult * scaleCfg.velocityMult;
             zVel = (weightCfg.isGraze ? 0.9 : 1.2) + rng() * 1.5;
             dropSize = (1.1 + rng() * 2.0) * Math.pow(Math.max(0.35, weightCfg.mult), 0.30);
-            delay = Math.floor(rng() * (weightCfg.isGraze ? 2 : 5));
+            delay = Math.floor(rng() * (weightCfg.isGraze ? 3 : 7));
             smearFactor = weightCfg.isGraze ? 0.75 : 0.95;
         } else if (weapon === "piercing") {
             dir = angle + strikeYawShift + (rng() - 0.5) * 0.22;
             speed = (1.6 + Math.pow(rng(), 0.8) * 2.9) * weightCfg.speedMult * scaleCfg.velocityMult;
             zVel = (weightCfg.isGraze ? 0.85 : 1.15) + rng() * 1.35;
             dropSize = (1.05 + rng() * 1.75) * Math.pow(Math.max(0.35, weightCfg.mult), 0.30);
-            delay = Math.floor(rng() * (weightCfg.isGraze ? 2 : 5));
+            delay = Math.floor(rng() * (weightCfg.isGraze ? 3 : 7));
             smearFactor = weightCfg.isGraze ? 0.90 : 1.35;
         } else {
             dir = angle + strikeYawShift + (rng() - 0.5) * (weightCfg.isGraze ? Math.PI * 0.55 : Math.PI * 1.45);
             speed = (1.0 + rng() * 1.9) * weightCfg.speedMult * scaleCfg.velocityMult;
             zVel = (weightCfg.isGraze ? 1.0 : 1.4) + rng() * 1.7;
             dropSize = (1.3 + rng() * 2.3) * Math.pow(Math.max(0.35, weightCfg.mult), 0.34);
-            delay = Math.floor(rng() * (weightCfg.isGraze ? 2 : 4));
+            delay = Math.floor(rng() * (weightCfg.isGraze ? 3 : 6));
             smearFactor = weightCfg.isGraze ? 0.60 : 0.72;
         }
 
         let allowUnderToken = !weightCfg.isGraze && (i % 4 === 1 || rng() < 0.18);
         const spawnAngle = dir + (rng() - 0.5) * (weightCfg.isGraze ? 0.22 : (allowUnderToken ? 0.85 : 0.42));
+        const z0 = (weightCfg.isGraze ? 9 : 12) + rng() * 8;
+        const vz0 = zVel + (weightCfg.isGraze ? 0.8 : 1.15);
+        const airSteps = Math.max(14, Math.ceil(((vz0 - 0.12) + Math.sqrt(Math.max(0, (vz0 - 0.12) * (vz0 - 0.12) + 2 * 0.24 * z0))) / 0.24));
+        const dragSum = 0.955 * (1 - Math.pow(0.955, airSteps)) / (1 - 0.955);
+
         const rimOffset = allowUnderToken
-            ? tokenRadius * (0.14 + rng() * 0.66)
-            : tokenRadius * (weightCfg.isGraze ? (0.94 + rng() * 0.18) : (0.84 + rng() * 0.28));
-        const effectiveSpeed = allowUnderToken ? speed * (0.28 + rng() * 0.36) : speed;
+            ? tokenRadius * (0.12 + rng() * 0.30)
+            : tokenRadius * (0.20 + rng() * 0.32);
+        const minClearance = tokenRadius * (weightCfg.isGraze ? (0.92 + rng() * 0.20) : (0.86 + rng() * 0.44));
         let spawnX = x + Math.cos(spawnAngle) * rimOffset;
         let spawnY = y + Math.sin(spawnAngle) * rimOffset;
+
+        let effectiveSpeed;
+        if (allowUnderToken) {
+            effectiveSpeed = Math.max(0.65, (tokenRadius * (0.20 + rng() * 0.44)) / dragSum);
+        } else {
+            const targetDist = minClearance + speed * (6.5 + rng() * 5.5);
+            const dx0 = spawnX - x;
+            const dy0 = spawnY - y;
+            const proj = dx0 * Math.cos(dir) + dy0 * Math.sin(dir);
+            const perpSq = Math.max(0, dx0 * dx0 + dy0 * dy0 - proj * proj);
+            const reqTravel = Math.max(12, Math.sqrt(Math.max(0, targetDist * targetDist - perpSq)) - proj);
+            effectiveSpeed = reqTravel / dragSum;
+        }
         let vx = Math.cos(dir) * effectiveSpeed;
         let vy = Math.sin(dir) * effectiveSpeed;
         let wallHitAngle = null;
@@ -1126,16 +1187,17 @@ export function createSplatterBurstParticles(opts, maxCount = 150, rng = Math.ra
             phase: "air",
             isShrapnel: false,
             allowUnderToken,
+            minClearance,
             walls,
             wallHitAngle,
             x: spawnX,
             y: spawnY,
             vx,
             vy,
-            z: (weightCfg.isGraze ? 5 : 7) + rng() * 6,
-            vz: zVel,
+            z: z0,
+            vz: vz0,
             life: -delay,
-            maxLife: 75,
+            maxLife: 90,
             size: dropSize,
             smearFactor,
             smearStep: 0,
@@ -1161,21 +1223,24 @@ export function createSplatterBurstParticles(opts, maxCount = 150, rng = Math.ra
  * and rolling blood back away from the wall edge so it stays visible outside wall shadows.
  * @param {Object} p
  * @param {() => number} [rng=Math.random]
+ * @param {number} [dtScale=1]
  * @returns {boolean} True when the particle is ready to be permanently baked into the scene RenderTexture
  */
-export function stepParticle(p, rng = Math.random) {
-    p.life++;
+export function stepParticle(p, rng = Math.random, dtScale = 1) {
+    const dt = Math.max(0.15, Math.min(2.5, Number.isFinite(dtScale) ? dtScale : 1));
+    p.life += dt;
     if (p.life < 0) return false;
 
     // Legacy v1 particle compatibility (when z is undefined)
     if (typeof p.z !== "number") {
         const prevX = p.x;
         const prevY = p.y;
-        p.vx *= 0.97;
-        p.vy *= 0.97;
-        p.vy += 0.12;
-        p.x += p.vx;
-        p.y += p.vy;
+        const drag = Math.pow(0.97, dt);
+        p.vx *= drag;
+        p.vy *= drag;
+        p.vy += 0.12 * dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
         if (p.walls?.length) {
             const hit = raycastWallSegments(prevX, prevY, p.x, p.y, p.walls);
             if (hit) {
@@ -1207,13 +1272,14 @@ export function stepParticle(p, rng = Math.random) {
     if (p.phase === "air") {
         const prevX = p.x;
         const prevY = p.y;
-        p.vx *= p.isShrapnel ? 0.94 : 0.93;
-        p.vy *= p.isShrapnel ? 0.94 : 0.93;
-        p.vz -= p.isShrapnel ? 0.48 : 0.40;
-        p.x += p.vx;
-        p.y += p.vy;
-        p.z += p.vz;
-        if (p.isShrapnel) p.rot += p.vRot;
+        const drag = Math.pow(p.isShrapnel ? 0.958 : 0.955, dt);
+        p.vx *= drag;
+        p.vy *= drag;
+        p.vz -= (p.isShrapnel ? 0.30 : 0.24) * dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.z += p.vz * dt;
+        if (p.isShrapnel) p.rot += p.vRot * dt;
 
         if (p.walls?.length) {
             const wallHit = raycastWallSegments(prevX, prevY, p.x, p.y, p.walls);
@@ -1283,7 +1349,7 @@ export function stepParticle(p, rng = Math.random) {
             let moveAngle = typeof p.wallHitAngle === "number"
                 ? p.wallHitAngle
                 : Math.atan2(p.vy, p.vx);
-            let fullSmear = p.size * (2.0 + speed * 0.72) * (p.smearFactor || 1.0) * (p.smearLenMult || 1.0);
+            let fullSmear = p.size * (2.2 + speed * 0.95) * (p.smearFactor || 1.0) * (p.smearLenMult || 1.0);
 
             if (p.walls?.length && fullSmear > 0) {
                 const smearEndX = p.x + Math.cos(moveAngle) * fullSmear;
@@ -1314,14 +1380,14 @@ export function stepParticle(p, rng = Math.random) {
 
             p.phase = "smearing";
             p.smearStep = 0;
-            p.smearMaxSteps = Math.max(4, Math.min(9, Math.round(4 + speed * 1.1)));
+            p.smearMaxSteps = Math.max(7, Math.min(14, Math.round(7 + speed * 1.4)));
             return false;
         }
         return false;
     }
 
     if (p.phase === "smearing") {
-        p.smearStep++;
+        p.smearStep += dt;
         return p.smearStep >= p.smearMaxSteps;
     }
 
@@ -1336,7 +1402,7 @@ export function stepParticle(p, rng = Math.random) {
  */
 export function fastForwardParticle(p, rng = Math.random) {
     let guard = 0;
-    while (!stepParticle(p, rng) && guard < 160) {
+    while (!stepParticle(p, rng, 1) && guard < 160) {
         guard++;
     }
     return p;
@@ -1355,7 +1421,9 @@ export function enforceTokenBoundary(p, rng = Math.random) {
         const dx = p.x - p.originCx;
         const dy = p.y - p.originCy;
         const distFromCenter = Math.hypot(dx, dy);
-        const clearance = p.tokenRadius * (0.84 + rng() * 0.46);
+        const clearance = typeof p.minClearance === "number"
+            ? p.minClearance
+            : (p.tokenRadius * (0.84 + rng() * 0.46));
 
         if (distFromCenter < clearance) {
             const radialAngle = distFromCenter > 0.1
