@@ -3,7 +3,8 @@
  */
 
 import { MODULE_ID, SETTINGS, SPLATTER_INTENSITY } from "./data/constants.mjs";
-import { destroySplatter } from "./services/SplatterService.mjs";
+import { destroySplatter, clearTokenMarks } from "./services/SplatterService.mjs";
+import { clearAllTokenShakes } from "./services/TokenShakeService.mjs";
 
 /** @type {Map<string, any>} Temporary overrides while the settings form is open */
 export const liveOverrides = new Map();
@@ -24,7 +25,7 @@ export function getSetting(key) {
 export function registerSettings() {
     game.settings.register(MODULE_ID, SETTINGS.SPLATTER_ENABLED, {
         name: "Enable Damage Splatter",
-        hint: "Show fluid particle bursts and floor decals when tokens take damage.",
+        hint: "Show directional splatter bursts, floor stains, and battle debris when tokens take damage.",
         scope: "world",
         config: true,
         restricted: true,
@@ -34,18 +35,50 @@ export function registerSettings() {
     });
 
     game.settings.register(MODULE_ID, SETTINGS.SPLATTER_INTENSITY, {
-        name: "Splatter Intensity",
-        hint: "Controls droplet count and spread distance.",
+        name: "Splatter Scale",
+        hint: "Controls overall spray reach, slice length, and droplet density across all hit weights.",
         scope: "world",
         config: true,
         restricted: true,
         type: String,
-        default: SPLATTER_INTENSITY.SUBTLE,
+        default: SPLATTER_INTENSITY.VISCERAL,
         choices: {
-            [SPLATTER_INTENSITY.SUBTLE]: "Subtle",
-            [SPLATTER_INTENSITY.MODERATE]: "Moderate",
-            [SPLATTER_INTENSITY.DRAMATIC]: "Dramatic"
+            [SPLATTER_INTENSITY.GROUNDED]: "Grounded",
+            [SPLATTER_INTENSITY.VISCERAL]: "Visceral",
+            [SPLATTER_INTENSITY.CINEMATIC]: "Cinematic"
         }
+    });
+
+    game.settings.register(MODULE_ID, SETTINGS.TOKEN_MARKS_ENABLED, {
+        name: "Enable Token Wounds & Scars",
+        hint: "Stamp wound slashes, impact bruising, and battle scars directly onto damaged tokens.",
+        scope: "world",
+        config: true,
+        restricted: true,
+        type: Boolean,
+        default: true,
+        onChange: val => { if (!val) clearTokenMarks(); }
+    });
+
+    game.settings.register(MODULE_ID, SETTINGS.MOVEMENT_TRAILS_ENABLED, {
+        name: "Enable Wounded Movement Trails",
+        hint: "Leave trailing drops and drag smears behind bloodied or near-death tokens when they move.",
+        scope: "world",
+        config: true,
+        restricted: true,
+        type: Boolean,
+        default: true
+    });
+
+    game.settings.register(MODULE_ID, SETTINGS.TOKEN_SHAKE_ENABLED, {
+        name: "Enable Token Impact Shake",
+        hint: "Shake and recoil tokens when they take damage, scaled by hit severity and comparative creature size.",
+        scope: "world",
+        config: true,
+        restricted: true,
+        type: Boolean,
+        default: true,
+        onChange: val => { if (!val) clearAllTokenShakes(); }
     });
 
     game.ionrift?.library?.SettingsLayout?.registerFooter?.(MODULE_ID);

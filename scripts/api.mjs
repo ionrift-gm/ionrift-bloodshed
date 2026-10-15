@@ -8,9 +8,17 @@ import { MODULE_ID, FLAGS } from "./data/constants.mjs";
 import { resolveAttackAngle } from "./models/SplatterParticle.mjs";
 import {
     spawnSplatter,
+    spawnTrailSegment,
+    bakeHistoryBatch,
     clearDecals,
+    clearTokenMarks,
     shouldTokenSplatter
 } from "./services/SplatterService.mjs";
+import {
+    shakeToken,
+    cancelTokenShake,
+    clearAllTokenShakes
+} from "./services/TokenShakeService.mjs";
 
 const splatterMethods = {
 
@@ -24,10 +32,66 @@ const splatterMethods = {
     },
 
     /**
-     * Remove all splatter decals from the current scene.
+     * Trigger a wounded movement trail segment along a token path.
+     *
+     * @param {Object} opts
+     */
+    spawnTrail(opts) {
+        spawnTrailSegment(opts);
+    },
+
+    /**
+     * Trigger a non-destructive directional recoil and impact shake on a token.
+     *
+     * @param {Token} targetToken
+     * @param {Object} [opts]
+     */
+    shakeToken(targetToken, opts) {
+        shakeToken(targetToken, opts);
+    },
+
+    /**
+     * Cancel an active token impact shake by token ID.
+     *
+     * @param {string} tokenId
+     */
+    cancelTokenShake(tokenId) {
+        cancelTokenShake(tokenId);
+    },
+
+    /**
+     * Cancel all active token impact shakes on the canvas.
+     */
+    clearTokenShakes() {
+        clearAllTokenShakes();
+    },
+
+    /**
+     * Instant static bake of an array of persisted scene history events.
+     *
+     * @param {Array<Object>} events
+     * @param {Object} [options]
+     */
+    bakeHistoryBatch(events, options) {
+        bakeHistoryBatch(events, options);
+    },
+
+    /**
+     * Remove all splatter decals and token marks from the current scene.
      */
     clear() {
         clearDecals();
+        clearAllTokenShakes();
+        if (game.user?.isGM && canvas?.scene?.unsetFlag) {
+            try { canvas.scene.unsetFlag(MODULE_ID, FLAGS.SCENE_HISTORY); } catch {}
+        }
+    },
+
+    /**
+     * Clear only the wound/scar overlay marks on tokens.
+     */
+    clearTokenMarks() {
+        clearTokenMarks();
     },
 
     /**

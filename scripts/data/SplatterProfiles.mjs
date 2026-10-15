@@ -1,6 +1,9 @@
 /**
- * SplatterProfiles: damage-type ballistics, elemental tints, and creature biology profiles.
+ * SplatterProfiles: creature biology palettes (fluid blood/ichor & dry shrapnel),
+ * non-linear hit severity weights, 3-tier scale profiles, and ionrift-library creature classification.
  */
+
+import { HIT_WEIGHT, SPLATTER_INTENSITY } from "./constants.mjs";
 
 export const BLOODLESS_TYPES = new Set([
     "construct",
@@ -9,12 +12,25 @@ export const BLOODLESS_TYPES = new Set([
     "inanimate"
 ]);
 
+export const INTANGIBLE_TYPES = new Set([
+    "elemental",
+    "inanimate",
+    "incorporeal",
+    "spirit",
+    "ghost",
+    "wraith",
+    "specter",
+    "shadow"
+]);
+
 export const CREATURE_TINTS = {
     ooze: 0x32CD32,
     plant: 0x228B22,
     aberration: 0x6A0DAD,
     fiend: 0x5C0000,
-    celestial: 0xFFD700
+    celestial: 0xB91C1C,
+    construct: 0x181C24,
+    skeleton: 0xD6D3D1
 };
 
 export const ELEMENTAL_TINTS = {
@@ -33,18 +49,244 @@ export const ELEMENTAL_TINTS = {
 export const DEFAULT_BLOOD_TINT = 0x8B0000;
 
 /**
+ * Multi-tone PIXI palettes for fluid creatures and dry shrapnel creatures.
+ */
+export const PALETTES = {
+    humanoid: {
+        key: "humanoid",
+        material: "fluid",
+        dark: 0x1F0306,
+        primary: 0x880814,
+        mid: 0xC81424,
+        bright: 0xEF4444
+    },
+    fiend: {
+        key: "fiend",
+        material: "fluid",
+        dark: 0x140404,
+        primary: 0x4C0509,
+        mid: 0x991B1B,
+        bright: 0xF97316
+    },
+    celestial: {
+        key: "celestial",
+        material: "fluid",
+        dark: 0x450A0A,
+        primary: 0x991B1B,
+        mid: 0xD97706,
+        bright: 0xFDE047
+    },
+    ooze: {
+        key: "ooze",
+        material: "fluid",
+        dark: 0x062C12,
+        primary: 0x15803D,
+        mid: 0x22C55E,
+        bright: 0xA3E635
+    },
+    aberration: {
+        key: "aberration",
+        material: "fluid",
+        dark: 0x1E0836,
+        primary: 0x581C87,
+        mid: 0x9333EA,
+        bright: 0xE879F9
+    },
+    plant: {
+        key: "plant",
+        material: "fluid",
+        dark: 0x14280B,
+        primary: 0x365314,
+        mid: 0x65A30D,
+        bright: 0xBEF264
+    },
+    construct: {
+        key: "construct",
+        material: "dry",
+        dryKind: "construct",
+        dark: 0x07090D,
+        primary: 0x181C24,
+        mid: 0x2D3545,
+        bright: 0x94A3B8,
+        glint: 0xCBD5E1
+    },
+    skeleton: {
+        key: "skeleton",
+        material: "dry",
+        dryKind: "skeleton",
+        dark: 0x090807,
+        primary: 0x1C1917,
+        mid: 0x57534E,
+        bright: 0xD6D3D1,
+        glint: 0xF5F5F4
+    }
+};
+
+/**
+ * Non-linear hit severity profiles calibrated in the Bloodshed workbench.
+ */
+export const WEIGHT_PROFILES = {
+    [HIT_WEIGHT.GRAZE]: {
+        key: HIT_WEIGHT.GRAZE,
+        mult: 0.14,
+        sliceCount: 0,
+        fleckCount: 2,
+        speedMult: 0.30,
+        mistDensity: 0.0,
+        isGraze: true
+    },
+    [HIT_WEIGHT.STANDARD]: {
+        key: HIT_WEIGHT.STANDARD,
+        mult: 0.36,
+        sliceCount: 1,
+        fleckCount: 5,
+        speedMult: 0.48,
+        mistDensity: 0.22,
+        isGraze: false
+    },
+    [HIT_WEIGHT.HEAVY]: {
+        key: HIT_WEIGHT.HEAVY,
+        mult: 1.00,
+        sliceCount: 2,
+        fleckCount: 14,
+        speedMult: 0.76,
+        mistDensity: 0.60,
+        isGraze: false
+    },
+    [HIT_WEIGHT.CRITICAL]: {
+        key: HIT_WEIGHT.CRITICAL,
+        mult: 2.00,
+        sliceCount: 3,
+        fleckCount: 28,
+        speedMult: 1.00,
+        mistDensity: 1.00,
+        isGraze: false
+    }
+};
+
+/**
+ * 3-Tier Splatter Scale presets (Grounded / Visceral / Cinematic).
+ */
+export const SCALE_PROFILES = {
+    [SPLATTER_INTENSITY.GROUNDED]: {
+        key: SPLATTER_INTENSITY.GROUNDED,
+        sliceLenMult: 1.00,
+        velocityMult: 1.00,
+        smearLenMult: 1.00,
+        dropletMult: 0.85
+    },
+    [SPLATTER_INTENSITY.VISCERAL]: {
+        key: SPLATTER_INTENSITY.VISCERAL,
+        sliceLenMult: 1.32,
+        velocityMult: 1.25,
+        smearLenMult: 1.12,
+        dropletMult: 1.00
+    },
+    [SPLATTER_INTENSITY.CINEMATIC]: {
+        key: SPLATTER_INTENSITY.CINEMATIC,
+        sliceLenMult: 1.75,
+        velocityMult: 1.55,
+        smearLenMult: 1.25,
+        dropletMult: 1.20
+    }
+};
+
+/**
+ * Resolve scale profile from setting value (including legacy aliases).
+ * @param {string} [val]
+ * @returns {{key: string, sliceLenMult: number, velocityMult: number, smearLenMult: number, dropletMult: number}}
+ */
+export function resolveScaleProfile(val) {
+    if (val === SPLATTER_INTENSITY.GROUNDED || val === SPLATTER_INTENSITY.SUBTLE) {
+        return SCALE_PROFILES[SPLATTER_INTENSITY.GROUNDED];
+    }
+    if (val === SPLATTER_INTENSITY.CINEMATIC || val === SPLATTER_INTENSITY.DRAMATIC) {
+        return SCALE_PROFILES[SPLATTER_INTENSITY.CINEMATIC];
+    }
+    return SCALE_PROFILES[SPLATTER_INTENSITY.VISCERAL];
+}
+
+/**
+ * Resolve non-linear hit weight tier from explicit weight, critical flag, or HP loss ratio.
+ * @param {Object} opts
+ * @param {string} [opts.weight]
+ * @param {boolean} [opts.isCritical]
+ * @param {number} [opts.damageAmount]
+ * @param {number} [opts.maxHp]
+ * @param {number} [opts.intensity]
+ * @returns {{key: string, mult: number, sliceCount: number, fleckCount: number, speedMult: number, mistDensity: number, isGraze: boolean}}
+ */
+export function resolveHitWeight(opts = {}) {
+    if (opts.weight && WEIGHT_PROFILES[opts.weight]) {
+        return WEIGHT_PROFILES[opts.weight];
+    }
+    if (opts.isCritical) {
+        return WEIGHT_PROFILES[HIT_WEIGHT.CRITICAL];
+    }
+    if (typeof opts.damageAmount === "number" && typeof opts.maxHp === "number" && opts.maxHp > 0) {
+        const ratio = opts.damageAmount / opts.maxHp;
+        if (ratio < 0.08) return WEIGHT_PROFILES[HIT_WEIGHT.GRAZE];
+        if (ratio < 0.22) return WEIGHT_PROFILES[HIT_WEIGHT.STANDARD];
+        if (ratio < 0.45) return WEIGHT_PROFILES[HIT_WEIGHT.HEAVY];
+        return WEIGHT_PROFILES[HIT_WEIGHT.CRITICAL];
+    }
+    if (typeof opts.intensity === "number") {
+        if (opts.intensity <= 0.25) return WEIGHT_PROFILES[HIT_WEIGHT.GRAZE];
+        if (opts.intensity <= 0.55) return WEIGHT_PROFILES[HIT_WEIGHT.STANDARD];
+        if (opts.intensity >= 1.35) return WEIGHT_PROFILES[HIT_WEIGHT.CRITICAL];
+    }
+    return WEIGHT_PROFILES[HIT_WEIGHT.HEAVY];
+}
+
+/**
+ * Pick a weighted color tone from a creature palette using the provided PRNG.
+ * @param {Object} palette
+ * @param {() => number} [rng=Math.random]
+ * @returns {number}
+ */
+export function pickPaletteTone(palette, rng = Math.random) {
+    const roll = rng();
+    if (palette.material === "dry") {
+        if (palette.dryKind === "skeleton") {
+            if (roll < 0.38) return palette.dark;
+            if (roll < 0.68) return palette.primary;
+            if (roll < 0.86) return palette.mid;
+            return palette.bright;
+        }
+        if (roll < 0.45) return palette.dark;
+        if (roll < 0.80) return palette.primary;
+        if (roll < 0.94) return palette.mid;
+        return palette.bright;
+    }
+    if (roll < 0.30) return palette.dark;
+    if (roll < 0.76) return palette.primary;
+    if (roll < 0.93) return palette.mid;
+    return palette.bright;
+}
+
+/**
+ * Resolve palette object by biology key.
+ * @param {string} [bioKey]
+ * @returns {Object}
+ */
+export function resolvePalette(bioKey) {
+    return PALETTES[bioKey] || PALETTES.humanoid;
+}
+
+/**
  * Compute droplet count for a damage type and intensity multiplier.
  * @param {string} type
  * @param {number} intensity
+ * @param {() => number} [rng=Math.random]
  * @returns {number}
  */
-export function getDropletCount(type, intensity) {
+export function getDropletCount(type, intensity, rng = Math.random) {
     const base = {
         slashing: 22,
-        piercing: 14,
-        bludgeoning: 30
+        piercing: 16,
+        bludgeoning: 26
     };
-    return Math.round((base[type] ?? 18) * intensity * (0.8 + Math.random() * 0.4));
+    return Math.max(1, Math.round((base[type] ?? 18) * intensity * (0.8 + rng() * 0.4)));
 }
 
 /**
@@ -87,6 +329,156 @@ export function resolveCreatureType(actor) {
     const raw = actor.system?.details?.type?.value
         ?? actor.system?.details?.creatureType
         ?? actor.system?.traits?.traits?.value?.find?.(t => BLOODLESS_TYPES.has(t) || t in CREATURE_TINTS)
+        ?? actor.system?.traits?.value?.find?.(t => BLOODLESS_TYPES.has(t) || t in CREATURE_TINTS)
         ?? null;
     return typeof raw === "string" ? raw.toLowerCase().trim() : null;
 }
+
+/**
+ * Classify an Actor into a Bloodshed biology profile key using ionrift-library's
+ * classifyCreature index first, falling back to system creature type and name keywords.
+ *
+ * Returns one of: "humanoid" | "fiend" | "celestial" | "ooze" | "aberration" |
+ * "plant" | "construct" | "skeleton" | "incorporeal"
+ *
+ * @param {Actor|null} actor
+ * @returns {string}
+ */
+export function resolveBiologyKey(actor) {
+    if (!actor) return "humanoid";
+
+    const tokens = new Set();
+    const sysType = resolveCreatureType(actor);
+    if (sysType) tokens.add(sysType);
+
+    const subtype = actor.system?.details?.type?.subtype;
+    if (typeof subtype === "string" && subtype.trim()) {
+        tokens.add(subtype.toLowerCase().trim());
+    }
+
+    const nameLower = String(actor.name ?? "").toLowerCase();
+    for (const word of nameLower.split(/[^a-z0-9]+/)) {
+        if (word) tokens.add(word);
+    }
+
+    // Query ionrift-library monster index if available
+    try {
+        const classifyFn = globalThis.game?.ionrift?.library?.classifyCreature;
+        if (typeof classifyFn === "function") {
+            const info = classifyFn(actor);
+            if (info) {
+                if (typeof info.id === "string") {
+                    for (const part of info.id.toLowerCase().split(/[^a-z0-9]+/)) {
+                        if (part) tokens.add(part);
+                    }
+                }
+                if (typeof info.sound === "string") {
+                    for (const part of info.sound.toLowerCase().split(/[^a-z0-9]+/)) {
+                        if (part) tokens.add(part);
+                    }
+                }
+                if (info.tags && typeof info.tags[Symbol.iterator] === "function") {
+                    for (const t of info.tags) tokens.add(String(t).toLowerCase());
+                }
+                if (Array.isArray(info.cascade)) {
+                    for (const c of info.cascade) tokens.add(String(c).toLowerCase());
+                }
+            }
+        }
+    } catch {
+        // Fallback to local traits if library classifier is unavailable
+    }
+
+    const hasAny = list => list.some(k => tokens.has(k));
+
+    // 1. Intangible / incorporeal spirits & elementals produce neither blood nor solid shrapnel
+    if (hasAny(["ghost", "wraith", "specter", "spectre", "banshee", "poltergeist", "shadow", "spirit", "incorporeal", "ethereal", "elemental", "inanimate"])) {
+        return "incorporeal";
+    }
+
+    // 2. Constructs & Animated Armor / Golems -> Dry obsidian/slag shrapnel & metallic scratches
+    if (hasAny(["construct", "golem", "automaton", "clockwork", "warforged", "modron", "animated", "statue", "gargoyle"])) {
+        return "construct";
+    }
+
+    // 3. Skeletal / Bone Undead -> Dry bone/charred shrapnel & fracture cracks
+    // (Fleshy undead like zombies, vampires, and ghouls retain dark fluid blood unless skeletal)
+    if (hasAny(["skeleton", "skeletal", "skull", "lich", "demilich", "bone", "boneless", "mummy"])) {
+        return "skeleton";
+    }
+    if (tokens.has("undead") && !hasAny(["zombie", "vampire", "ghoul", "ghast", "wight", "spawn", "flesh", "blood"])) {
+        return "skeleton";
+    }
+
+    // 4. Distinct fluid biologies
+    if (hasAny(["ooze", "slime", "jelly", "pudding", "cube"])) return "ooze";
+    if (hasAny(["aberration", "beholder", "illithid", "mindflayer", "aboleth", "chuul", "starspawn", "eldritch"])) return "aberration";
+    if (hasAny(["celestial", "angel", "archon", "deva", "planetar", "solar", "pegasus", "unicorn", "couatl"])) return "celestial";
+    if (hasAny(["fiend", "demon", "devil", "daemon", "yugoloth", "hellhound", "imp", "balor", "pitfiend", "succubus", "incubus", "zombie", "vampire", "ghoul", "ghast", "wight"])) return "fiend";
+    if (hasAny(["plant", "blight", "treant", "myconid", "shambling", "fungus", "mushroom", "vine"])) return "plant";
+
+    return "humanoid";
+}
+
+/**
+ * Extract normalized creature size code ("tiny" | "sm" | "med" | "lg" | "huge" | "grg")
+ * from an Actor across PF2e, D&D 5e, and generic systems.
+ * @param {Actor|null} actor
+ * @returns {string}
+ */
+export function resolveCreatureSize(actor) {
+    if (!actor) return "med";
+    const raw = actor.system?.traits?.size?.value
+        ?? actor.system?.traits?.size
+        ?? actor.system?.size
+        ?? actor.size
+        ?? "med";
+    if (typeof raw !== "string") return "med";
+    const s = raw.toLowerCase().trim();
+    if (s === "tiny" || s === "fine" || s === "diminutive") return "tiny";
+    if (s === "sm" || s === "small") return "sm";
+    if (s === "lg" || s === "large") return "lg";
+    if (s === "huge") return "huge";
+    if (s === "grg" || s === "gargantuan" || s === "colossal") return "grg";
+    return "med";
+}
+
+/**
+ * Compute the visual token ring radius in canvas pixels, accounting for Small/Tiny
+ * creatures rendered inside a 1x1 grid square (e.g. PF2e Kobolds with 0.8 texture scale)
+ * as well as explicit token texture scale and circular token frame padding.
+ * @param {Object|null} token
+ * @param {Actor|null} [actor=null]
+ * @param {number} [fallbackW=100]
+ * @param {number} [fallbackH=100]
+ * @returns {number}
+ */
+export function resolveVisualTokenRadius(token, actor = null, fallbackW = 100, fallbackH = 100) {
+    const doc = token?.document ?? token;
+    const resolvedActor = actor ?? token?.actor ?? doc?.actor ?? null;
+    const w = token?.w ?? token?.bounds?.width ?? fallbackW;
+    const h = token?.h ?? token?.bounds?.height ?? fallbackH;
+    const boxRadius = Math.max(w, h, 64) / 2;
+
+    const gridW = Number(doc?.width ?? 1) || 1;
+    const size = resolveCreatureSize(resolvedActor);
+
+    // Visual circular ring ratio relative to the square grid cell half-width
+    let sizeRingRatio = 0.92;
+    if (size === "tiny") {
+        sizeRingRatio = gridW >= 1 ? 0.58 : 0.86;
+    } else if (size === "sm") {
+        sizeRingRatio = gridW >= 1 ? 0.78 : 0.88;
+    } else if (size === "lg" || size === "huge" || size === "grg") {
+        sizeRingRatio = 0.94;
+    }
+
+    const scaleX = Math.abs(Number(doc?.texture?.scaleX ?? 1)) || 1;
+    const scaleY = Math.abs(Number(doc?.texture?.scaleY ?? 1)) || 1;
+    const texScale = Math.min(scaleX, scaleY);
+    const texRingRatio = texScale < 1.0 ? (texScale * 0.96) : 1.0;
+
+    const effectiveRatio = Math.max(0.45, Math.min(sizeRingRatio, texRingRatio));
+    return boxRadius * effectiveRatio;
+}
+

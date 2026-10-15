@@ -29,6 +29,7 @@ Hooks.once("init", () => {
 Hooks.once("ready", () => {
     const moduleDoc = game.modules.get(MODULE_ID);
     if (moduleDoc && !moduleDoc.api) moduleDoc.api = BloodshedAPI;
+    getLogger().log("Ready");
 });
 
 // ---- Controller Hook Dispatch -------------------------------------------------

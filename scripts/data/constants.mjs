@@ -4,20 +4,63 @@ export const MODULE_TITLE = "Ionrift Bloodshed";
 
 export const SETTINGS = {
     SPLATTER_ENABLED: "splatterEnabled",
-    SPLATTER_INTENSITY: "splatterIntensity"
+    SPLATTER_INTENSITY: "splatterIntensity",
+    TOKEN_MARKS_ENABLED: "tokenMarksEnabled",
+    MOVEMENT_TRAILS_ENABLED: "movementTrailsEnabled",
+    TOKEN_SHAKE_ENABLED: "tokenShakeEnabled"
 };
 
 export const FLAGS = {
-    NO_SPLATTER: "noSplatter"
+    NO_SPLATTER: "noSplatter",
+    SCENE_HISTORY: "history"
 };
 
 export const SPLATTER_INTENSITY = {
+    GROUNDED: "grounded",
+    VISCERAL: "visceral",
+    CINEMATIC: "cinematic",
+    // Legacy aliases mapped gracefully
     SUBTLE: "subtle",
     MODERATE: "moderate",
     DRAMATIC: "dramatic"
 };
 
-export const MAX_STAMPS_PER_SCENE = 600;
+export const SIZE_SCALES = {
+    tiny: 0.5,
+    sm: 0.8,
+    med: 1.0,
+    lg: 1.8,
+    huge: 3.0,
+    grg: 4.0
+};
+
+export const SHAKE_INTENSITY_FACTORS = {
+    [SPLATTER_INTENSITY.GROUNDED]: 0.65,
+    [SPLATTER_INTENSITY.SUBTLE]: 0.65,
+    [SPLATTER_INTENSITY.VISCERAL]: 1.0,
+    [SPLATTER_INTENSITY.MODERATE]: 1.0,
+    [SPLATTER_INTENSITY.CINEMATIC]: 1.4,
+    [SPLATTER_INTENSITY.DRAMATIC]: 1.4,
+    standard: 1.0,
+    punchy: 1.4
+};
+
+export const HIT_WEIGHT = {
+    GRAZE: "graze",
+    STANDARD: "standard",
+    HEAVY: "heavy",
+    CRITICAL: "critical"
+};
+
+export const TRAIL_STATE = {
+    NONE: "none",
+    BLOODIED: "bloodied",
+    NEAR_DEATH: "neardeath"
+};
+
+export const MAX_STAMPS_PER_SCENE = 1200;
 export const MAX_ACTIVE_PARTICLES = 150;
-export const PARTICLE_GRAVITY = 0.12;
+export const MAX_HISTORY_EVENTS = 150;
+export const PARTICLE_GRAVITY = 0.40;
+export const SLICE_GROW_DURATION_MS = 100;
 export const DEDUP_WINDOW_MS = 150;
