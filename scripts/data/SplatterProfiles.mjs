@@ -55,10 +55,10 @@ export const PALETTES = {
     humanoid: {
         key: "humanoid",
         material: "fluid",
-        dark: 0x1F0306,
-        primary: 0x880814,
-        mid: 0xC81424,
-        bright: 0xEF4444
+        dark: 0x520810,
+        primary: 0xA31221,
+        mid: 0xD61F30,
+        bright: 0xF04444
     },
     fiend: {
         key: "fiend",
@@ -258,9 +258,15 @@ export function pickPaletteTone(palette, rng = Math.random) {
         if (roll < 0.94) return palette.mid;
         return palette.bright;
     }
-    if (roll < 0.30) return palette.dark;
-    if (roll < 0.76) return palette.primary;
-    if (roll < 0.93) return palette.mid;
+    if (palette.key === "fiend") {
+        if (roll < 0.32) return palette.dark;
+        if (roll < 0.74) return palette.primary;
+        if (roll < 0.92) return palette.mid;
+        return palette.bright;
+    }
+    if (roll < 0.14) return palette.dark;
+    if (roll < 0.54) return palette.primary;
+    if (roll < 0.86) return palette.mid;
     return palette.bright;
 }
 

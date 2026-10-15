@@ -126,11 +126,17 @@ export function drawBluntCraterPuddleGfx(gfx, x, y, r, angle, palette = PALETTES
         const lr = i === 0 ? r : r * (0.4 + rng() * 0.45);
         const lx = x + Math.cos(la) * ld;
         const ly = y + Math.sin(la) * ld;
+        const lobeColor = i === 0
+            ? palette.primary
+            : (i % 2 === 1 ? palette.mid : palette.primary);
 
-        gfx.beginFill(i === 0 ? palette.dark : palette.primary, 0.88);
+        gfx.beginFill(lobeColor, 0.90);
         gfx.drawCircle(lx, ly, lr);
         gfx.endFill();
     }
+    gfx.beginFill(palette.dark, 0.78);
+    gfx.drawCircle(x, y, r * 0.48);
+    gfx.endFill();
 
     const fingers = 5 + Math.floor(rng() * 4);
     for (let d = 0; d < fingers; d++) {
