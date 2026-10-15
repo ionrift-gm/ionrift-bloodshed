@@ -34,7 +34,8 @@ import {
     drawBluntCraterPuddleGfx,
     drawShrapnelShardGfx,
     drawGrowingSliceGfx,
-    drawTokenOverlayMarksGfx
+    drawTokenOverlayMarksGfx,
+    drawTokenDripGfx
 } from "./SplatterRenderer.mjs";
 import { createSeededRng } from "../utils/prng.mjs";
 
@@ -56,7 +57,10 @@ const _activeParticles = [];
 /** @type {Array<Object>} Active 0.10s growing floor slices / exit jets / trail smears */
 const _activeSlices = [];
 
-/** @type {Map<string, {rt: PIXI.RenderTexture, sprite: PIXI.Sprite, mask: PIXI.Graphics, w: number, h: number}>} tokenId -> token overlay */
+/** @type {Array<Object>} Active settling & creeping portrait blood drips */
+const _activeTokenDrips = [];
+
+/** @type {Map<string, {rt: PIXI.RenderTexture, sprite: PIXI.Sprite, dripGfx: PIXI.Graphics, mask: PIXI.Graphics, w: number, h: number}>} tokenId -> token overlay */
 const _tokenOverlays = new Map();
 
 /** @type {number} Running count of baked stamps in the current scene */
@@ -132,6 +136,7 @@ export function spawnSplatter(opts) {
             palette,
             swingParity,
             swingTheta,
+            animateDrips: true,
             rng
         });
     }
@@ -188,7 +193,7 @@ export function spawnSplatter(opts) {
         }
     }
 
-    if ((_activeParticles.length > 0 || _activeSlices.length > 0) && !_tickerBound) {
+    if ((_activeParticles.length > 0 || _activeSlices.length > 0 || _activeTokenDrips.length > 0) && !_tickerBound) {
         _bindTicker();
     }
 }
@@ -376,8 +381,9 @@ export function stampTokenOverlay(opts) {
     const entry = _ensureTokenOverlay(token, opts.tokenRadius);
     if (!entry) return;
 
+    const animateDrips = Boolean(opts.animateDrips && canvas?.app?.ticker);
     const gfx = new PIXI.Graphics();
-    drawTokenOverlayMarksGfx(gfx, {
+    const tokenDrips = drawTokenOverlayMarksGfx(gfx, {
         cx: entry.w / 2,
         cy: entry.h / 2,
         tokenRadius: opts.tokenRadius ?? entry.ringRadius ?? (Math.min(entry.w, entry.h) * 0.44),
@@ -386,18 +392,41 @@ export function stampTokenOverlay(opts) {
         weightCfg: opts.weightCfg,
         palette: opts.palette,
         swingParity: opts.swingParity ?? 1,
-        swingTheta: opts.swingTheta ?? 0.75
+        swingTheta: opts.swingTheta ?? 0.75,
+        animateDrips
     }, opts.rng || Math.random);
 
     _renderToTexture(canvas.app.renderer, gfx, entry.rt, false);
     gfx.destroy();
+
+    if (animateDrips && tokenDrips?.length) {
+        const now = _now();
+        for (const drip of tokenDrips) {
+            const settleFrames = Math.max(0, Math.round((drip.delayMs || 0) / 16.67));
+            const crawlFrames = Math.max(12, Math.round((drip.durationMs || 900) / 16.67));
+            _activeTokenDrips.push({
+                ...drip,
+                tokenId: token.id,
+                startTime: now + (drip.delayMs || 0),
+                durationMs: Math.max(400, drip.durationMs || 900),
+                frame: -settleFrames,
+                maxFrames: crawlFrames,
+                currentProgress: 0
+            });
+        }
+        _bindTicker();
+    }
 }
 
 /**
  * Clear all token wound/scar overlays across the scene.
  */
 export function clearTokenMarks() {
+    _activeTokenDrips.length = 0;
     for (const [, entry] of _tokenOverlays) {
+        entry.dripGfx?.clear?.();
+        entry.dripGfx?.parent?.removeChild?.(entry.dripGfx);
+        entry.dripGfx?.destroy?.();
         entry.sprite?.parent?.removeChild?.(entry.sprite);
         entry.sprite?.destroy?.();
         entry.mask?.parent?.removeChild?.(entry.mask);
@@ -413,6 +442,7 @@ export function clearTokenMarks() {
 export function clearDecals() {
     _activeParticles.length = 0;
     _activeSlices.length = 0;
+    _activeTokenDrips.length = 0;
     if (_flightLayer) _flightLayer.clear();
     if (_renderTexture && canvas?.app?.renderer) {
         const empty = new PIXI.Graphics();
@@ -429,6 +459,7 @@ export function clearDecals() {
 export function destroySplatter() {
     _activeParticles.length = 0;
     _activeSlices.length = 0;
+    _activeTokenDrips.length = 0;
     _stampCount = 0;
     clearTokenMarks();
     if (_flightLayer) {
@@ -482,7 +513,7 @@ function _unbindTicker() {
 }
 
 function _tick() {
-    if (!_activeParticles.length && !_activeSlices.length) {
+    if (!_activeParticles.length && !_activeSlices.length && !_activeTokenDrips.length) {
         if (_flightLayer) _flightLayer.clear();
         _unbindTicker();
         return;
@@ -518,11 +549,80 @@ function _tick() {
         _stampDecalBatch(landedParticles, finishedSlices);
     }
 
+    if (_activeTokenDrips.length > 0) {
+        _stepTokenDrips(now);
+    }
+
     _renderFlightLayer();
 
-    if (!_activeParticles.length && !_activeSlices.length) {
+    if (!_activeParticles.length && !_activeSlices.length && !_activeTokenDrips.length) {
         if (_flightLayer) _flightLayer.clear();
         _unbindTicker();
+    }
+}
+
+function _stepTokenDrips(now) {
+    const renderer = canvas?.app?.renderer;
+    const finishedByToken = new Map();
+    const activeByToken = new Map();
+
+    for (let i = _activeTokenDrips.length - 1; i >= 0; i--) {
+        const d = _activeTokenDrips[i];
+        const entry = _tokenOverlays.get(d.tokenId);
+        if (!entry || entry.sprite?.destroyed) {
+            _activeTokenDrips.splice(i, 1);
+            continue;
+        }
+
+        d.frame = (d.frame ?? 0) + 1;
+        const timeProgress = (now - d.startTime) / d.durationMs;
+        const frameProgress = d.frame / (d.maxFrames || 45);
+        const progress = Math.max(timeProgress, frameProgress);
+        d.currentProgress = progress;
+
+        if (progress >= 1.0) {
+            let list = finishedByToken.get(d.tokenId);
+            if (!list) {
+                list = [];
+                finishedByToken.set(d.tokenId, list);
+            }
+            list.push(d);
+            _activeTokenDrips.splice(i, 1);
+        } else if (progress > 0) {
+            let list = activeByToken.get(d.tokenId);
+            if (!list) {
+                list = [];
+                activeByToken.set(d.tokenId, list);
+            }
+            list.push(d);
+        }
+    }
+
+    if (renderer) {
+        for (const [tokenId, finishedList] of finishedByToken) {
+            const entry = _tokenOverlays.get(tokenId);
+            if (!entry?.rt) continue;
+            const gfx = new PIXI.Graphics();
+            for (const d of finishedList) {
+                drawTokenDripGfx(gfx, d, 1.0);
+            }
+            _renderToTexture(renderer, gfx, entry.rt, false);
+            gfx.destroy();
+        }
+    }
+
+    for (const [tokenId, entry] of _tokenOverlays) {
+        if (!entry.dripGfx || entry.dripGfx.destroyed) continue;
+        entry.dripGfx.clear();
+        if (entry.sprite?.pivot && entry.dripGfx?.pivot) {
+            entry.dripGfx.pivot.copyFrom(entry.sprite.pivot);
+        }
+        const activeList = activeByToken.get(tokenId);
+        if (activeList?.length) {
+            for (const d of activeList) {
+                drawTokenDripGfx(entry.dripGfx, d, d.currentProgress);
+            }
+        }
     }
 }
 
@@ -629,9 +729,9 @@ function _drawLandedParticleToGfx(gfx, p, rng = Math.random) {
     const ty = (p.touchdownY ?? p.y) - _rtOrigin.y;
     const moveAngle = p.moveAngle ?? Math.atan2(p.vy, p.vx);
     const fullSmear = p.fullSmear ?? 0;
-    const alpha = p.alpha ?? (0.78 + rng() * 0.18);
+    const smearColor = p.palette?.primary ?? p.color ?? p.tint;
 
-    drawGroundSmearGfx(gfx, tx, ty, p.size, fullSmear, moveAngle, p.color ?? p.tint, alpha, fullSmear > p.size * 1.4, null, rng);
+    drawGroundSmearGfx(gfx, tx, ty, p.size, fullSmear, moveAngle, smearColor, 1.0, fullSmear > p.size * 1.4, null, rng);
 }
 
 function _bakeImmediateSpecs(specs, rng = Math.random) {
@@ -708,6 +808,7 @@ function _ensureTokenOverlay(token, explicitRingRadius = null) {
         return existing;
     }
     if (existing) {
+        existing.dripGfx?.destroy?.();
         existing.sprite?.destroy?.();
         existing.mask?.destroy?.();
         existing.rt?.destroy?.(true);
@@ -724,18 +825,26 @@ function _ensureTokenOverlay(token, explicitRingRadius = null) {
     const rt = PIXI.RenderTexture.create({ width: w, height: h, resolution: 1 });
     const sprite = new PIXI.Sprite(rt);
     sprite.name = "ionrift-bloodshed-token-marks";
+    sprite.alpha = 0.90;
     sprite.eventMode = "none";
+
+    const dripGfx = ensureGraphicsCompat(new PIXI.Graphics());
+    dripGfx.name = "ionrift-bloodshed-token-drips";
+    dripGfx.alpha = 0.90;
+    dripGfx.eventMode = "none";
 
     const mask = ensureGraphicsCompat(new PIXI.Graphics());
     mask.beginFill(0xFFFFFF, 1.0);
     mask.drawCircle(w / 2, h / 2, maskRadius);
     mask.endFill();
     sprite.mask = mask;
+    dripGfx.mask = mask;
 
     token.addChild(mask);
     token.addChild(sprite);
+    token.addChild(dripGfx);
 
-    const entry = { rt, sprite, mask, w, h, ringRadius };
+    const entry = { rt, sprite, dripGfx, mask, w, h, ringRadius };
     _tokenOverlays.set(token.id, entry);
     return entry;
 }
@@ -759,6 +868,7 @@ function _initLayers() {
     _decalSprite = new PIXI.Sprite(_renderTexture);
     _decalSprite.name = "ionrift-bloodshed-decals";
     _decalSprite.position.set(_rtOrigin.x, _rtOrigin.y);
+    _decalSprite.alpha = 0.88;
     _decalSprite.eventMode = "none";
 
     // PrimaryCanvasGroup sorts children by elevation and sortLayer (TILES = 300, TOKENS = 500/700).

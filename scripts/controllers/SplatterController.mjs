@@ -51,6 +51,36 @@ const _preMoveTokenPos = new Map();
 /** @type {number} Alternating slash parity (+1 / -1) */
 let _swingParity = 1;
 
+/** @type {Map<string, Set<Function>>} tokenId -> cancel callbacks for deferred impact strikes */
+const _pendingStrikeCancels = new Map();
+
+/** @type {number} Timestamp of the most recent diceSoNiceRollComplete event */
+let _lastDiceCompleteAt = 0;
+let _dsnHookBound = false;
+
+function _ensureDsnObserver() {
+    if (_dsnHookBound || typeof Hooks?.on !== "function") return;
+    _dsnHookBound = true;
+    Hooks.on("diceSoNiceRollComplete", () => {
+        _lastDiceCompleteAt = Date.now();
+    });
+}
+
+function _cancelPendingStrikes(tokenId = null) {
+    if (tokenId) {
+        const set = _pendingStrikeCancels.get(tokenId);
+        if (set) {
+            for (const cancel of set) cancel();
+            _pendingStrikeCancels.delete(tokenId);
+        }
+        return;
+    }
+    for (const set of _pendingStrikeCancels.values()) {
+        for (const cancel of set) cancel();
+    }
+    _pendingStrikeCancels.clear();
+}
+
 function _isEnabled() {
     try { return Boolean(getSetting(SETTINGS.SPLATTER_ENABLED)); }
     catch { return true; }
@@ -89,6 +119,7 @@ function _intensityMultiplier() {
 export class SplatterController {
     static hooks = {
         canvasReady() {
+            _ensureDsnObserver();
             if (!_isEnabled()) return;
             const history = canvas?.scene?.getFlag?.(MODULE_ID, FLAGS.SCENE_HISTORY);
             if (Array.isArray(history) && history.length > 0) {
@@ -103,17 +134,24 @@ export class SplatterController {
             _recentDamageEvents.clear();
             _preUpdateHp.clear();
             _preMoveTokenPos.clear();
+            _cancelPendingStrikes();
             clearAllTokenShakes();
             destroySplatter();
         },
 
-        refreshToken(token) {
-            if (token?.id) cancelTokenShake(token.id);
+        destroyToken(token) {
+            if (token?.id) {
+                _cancelPendingStrikes(token.id);
+                cancelTokenShake(token.id);
+            }
         },
 
         deleteToken(tokenDoc) {
             const id = tokenDoc?.id ?? tokenDoc?._id;
-            if (id) cancelTokenShake(id);
+            if (id) {
+                _cancelPendingStrikes(id);
+                cancelTokenShake(id);
+            }
         },
 
         "dnd5e.applyDamage"(actor, damageApplied, options) {
@@ -309,8 +347,48 @@ export class SplatterController {
     static onSettingsClose() {}
 }
 
+const IMPACT_SETTLE_GRACE_MS = 520;
+const IMPACT_DICE_TIMEOUT_MS = 8000;
+
+function _isDiceSoNiceActive() {
+    try {
+        if (!game?.modules?.get?.("dice-so-nice")?.active) return false;
+        const d3d = game.dice3d;
+        if (!d3d) return false;
+        if (typeof d3d.isEnabled === "function") return Boolean(d3d.isEnabled());
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+function _hasActive3dDice() {
+    const d3d = game?.dice3d;
+    if (!d3d) return false;
+    if (d3d.box?.rolling || d3d.box?.running || d3d.box?._preparingThrow) return true;
+    if ((d3d.queue?.length ?? 0) > 0) return true;
+    const recentMsgs = game?.messages?.contents?.slice?.(-6) ?? [];
+    for (const m of recentMsgs) {
+        if (m?._dice3danimating) return true;
+        if (d3d.pendingThrows?.isPending?.(m?.id)) return true;
+    }
+    return false;
+}
+
+function _hadRecentCardOrDiceActivity(windowMs = 4500) {
+    const now = Date.now();
+    if (_lastDiceCompleteAt > 0 && now - _lastDiceCompleteAt <= windowMs) return true;
+    const recentMsgs = game?.messages?.contents?.slice?.(-4) ?? [];
+    for (const m of recentMsgs) {
+        const ts = Number(m?.timestamp) || 0;
+        if (ts > 0 && now - ts <= windowMs) return true;
+    }
+    return false;
+}
+
 function _triggerTokenStrike(actor, targetToken, damageAmount, newHp, explicitDamageType, explicitAttacker, options) {
-    const center = _getTokenCenter(targetToken);
+    _ensureDsnObserver();
+    const initialCenter = _getTokenCenter(targetToken);
     let angle;
     const attackerToken = explicitAttacker
         ? _findTokenForActor(explicitAttacker)
@@ -318,7 +396,7 @@ function _triggerTokenStrike(actor, targetToken, damageAmount, newHp, explicitDa
 
     if (attackerToken) {
         const ac = _getTokenCenter(attackerToken);
-        angle = resolveAttackAngle(ac.x, ac.y, center.x, center.y);
+        angle = resolveAttackAngle(ac.x, ac.y, initialCenter.x, initialCenter.y);
     }
 
     const damageType = explicitDamageType || _extractDamageType(options, attackerToken);
@@ -342,12 +420,165 @@ function _triggerTokenStrike(actor, targetToken, damageAmount, newHp, explicitDa
         ? "critical"
         : resolveHitWeight({ damageAmount, maxHp, intensity: _intensityMultiplier() }).key;
 
+    const strikeContext = {
+        actor,
+        targetToken,
+        attackerToken,
+        damageAmount,
+        maxHp,
+        damageType,
+        weapon,
+        angle,
+        swingParity,
+        swingTheta,
+        creatureType,
+        bioKey,
+        weightKey,
+        seed
+    };
+
+    if (options?._bloodshedImmediate || !_isDiceSoNiceActive()) {
+        _executeTokenStrike(strikeContext);
+        return;
+    }
+
+    _scheduleTokenStrikeWithGrace(strikeContext);
+}
+
+function _scheduleTokenStrikeWithGrace(strikeContext) {
+    const { targetToken } = strikeContext;
+    const tokenId = targetToken?.id;
+    let cancelled = false;
+    let hookId = null;
+    let pollTimer = null;
+    let graceTimer = null;
+    let safetyTimer = null;
+
+    const cleanup = () => {
+        if (hookId !== null && typeof Hooks?.off === "function") {
+            Hooks.off("diceSoNiceRollComplete", hookId);
+            hookId = null;
+        }
+        if (pollTimer !== null) {
+            clearInterval(pollTimer);
+            pollTimer = null;
+        }
+        if (graceTimer !== null) {
+            clearTimeout(graceTimer);
+            graceTimer = null;
+        }
+        if (safetyTimer !== null) {
+            clearTimeout(safetyTimer);
+            safetyTimer = null;
+        }
+        if (tokenId) {
+            const set = _pendingStrikeCancels.get(tokenId);
+            if (set) {
+                set.delete(cancel);
+                if (set.size === 0) _pendingStrikeCancels.delete(tokenId);
+            }
+        }
+    };
+
+    const cancel = () => {
+        cancelled = true;
+        cleanup();
+    };
+
+    if (tokenId) {
+        let set = _pendingStrikeCancels.get(tokenId);
+        if (!set) {
+            set = new Set();
+            _pendingStrikeCancels.set(tokenId, set);
+        }
+        set.add(cancel);
+    }
+
+    const fireAfterGrace = (graceMs) => {
+        if (cancelled) return;
+        cleanup();
+        if (graceMs <= 0) {
+            if (!cancelled && !targetToken?.destroyed && !targetToken?._destroyed) {
+                _executeTokenStrike(strikeContext);
+            }
+            return;
+        }
+        if (tokenId) {
+            let set = _pendingStrikeCancels.get(tokenId);
+            if (!set) {
+                set = new Set();
+                _pendingStrikeCancels.set(tokenId, set);
+            }
+            set.add(cancel);
+        }
+        graceTimer = setTimeout(() => {
+            if (cancelled) return;
+            cleanup();
+            if (!targetToken?.destroyed && !targetToken?._destroyed) {
+                _executeTokenStrike(strikeContext);
+            }
+        }, graceMs);
+    };
+
+    // Give same-turn ChatMessage creation (e.g., PF2e "damage-taken" receipt card after actor.update)
+    // and Dice So Nice's render hook a brief window to start before checking active 3D dice.
+    graceTimer = setTimeout(() => {
+        if (cancelled) return;
+        graceTimer = null;
+
+        const hadDiceInFlight = _hasActive3dDice();
+        if (!hadDiceInFlight) {
+            const settleMs = _hadRecentCardOrDiceActivity(4500) ? IMPACT_SETTLE_GRACE_MS : 0;
+            fireAfterGrace(settleMs);
+            return;
+        }
+
+        const onDiceSettled = () => {
+            if (cancelled || _hasActive3dDice()) return;
+            _lastDiceCompleteAt = Date.now();
+            fireAfterGrace(IMPACT_SETTLE_GRACE_MS);
+        };
+
+        if (typeof Hooks?.on === "function") {
+            hookId = Hooks.on("diceSoNiceRollComplete", () => {
+                onDiceSettled();
+            });
+        }
+
+        pollTimer = setInterval(onDiceSettled, 80);
+        safetyTimer = setTimeout(() => {
+            if (cancelled) return;
+            fireAfterGrace(IMPACT_SETTLE_GRACE_MS);
+        }, IMPACT_DICE_TIMEOUT_MS);
+    }, 80);
+}
+
+function _executeTokenStrike({
+    actor,
+    targetToken,
+    attackerToken,
+    damageAmount,
+    maxHp,
+    damageType,
+    weapon,
+    angle,
+    swingParity,
+    swingTheta,
+    creatureType,
+    bioKey,
+    weightKey,
+    seed
+}) {
+    if (!targetToken || targetToken.destroyed || targetToken._destroyed) return;
+    const center = _getTokenCenter(targetToken);
+
     if (_isTokenShakeEnabled()) {
         shakeToken(targetToken, {
             attackerToken,
             angle: attackerToken ? angle : undefined,
             damageAmount,
             maxHp,
+            weight: weightKey,
             scaleMode: _scaleMode()
         });
     }
@@ -399,6 +630,7 @@ function _triggerTokenStrike(actor, targetToken, damageAmount, newHp, explicitDa
 }
 
 function _clearSceneSplatter() {
+    _cancelPendingStrikes();
     clearDecals();
     clearAllTokenShakes();
     if (game.user?.isGM && canvas?.scene?.unsetFlag) {

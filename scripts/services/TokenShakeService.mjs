@@ -115,24 +115,26 @@ export function calculateDamageProportion(damageTaken, targetActorOrMaxHp) {
  * Calculates the peak displacement in canvas pixels.
  *
  * Formula: baseDistance * intensityFactor * sizeMultiplier * sqrt(damageRatio * 2)
- * Clamped strictly to [0.5, 12.0] pixels to keep animations grounded on the grid.
+ * Clamped strictly to [0.5, maxDisplacement] pixels to keep animations grounded on the grid.
  *
  * @param {Object} [params]
  * @param {number} [params.sizeMultiplier=1.0]
  * @param {number} [params.damageRatio=0.2]
  * @param {number} [params.intensityFactor=1.0]
  * @param {number} [params.baseDistance=4.0]
+ * @param {number} [params.maxDisplacement=12.0]
  * @returns {number}
  */
 export function calculateFlinchDisplacement({
     sizeMultiplier = 1.0,
     damageRatio = 0.2,
     intensityFactor = 1.0,
-    baseDistance = 4.0
+    baseDistance = 4.0,
+    maxDisplacement = 12.0
 } = {}) {
     const damageFactor = Math.sqrt(Math.max(0.05, damageRatio) * 2);
     const raw = baseDistance * intensityFactor * sizeMultiplier * damageFactor;
-    return Math.max(0.5, Math.min(12.0, raw));
+    return Math.max(0.5, Math.min(maxDisplacement, raw));
 }
 
 /**
@@ -146,6 +148,7 @@ export function calculateFlinchDisplacement({
  * @param {number} [options.ny=0]
  * @param {boolean} [options.enableRotation=true]
  * @param {number} [options.sizeMultiplier=1.0]
+ * @param {boolean} [options.judder=false]
  * @returns {{offsetX: number, offsetY: number, shockAngle: number}}
  */
 export function calculateTweenFrame(p, displacement, {
@@ -153,34 +156,53 @@ export function calculateTweenFrame(p, displacement, {
     nx = 0,
     ny = 0,
     enableRotation = true,
-    sizeMultiplier = 1.0
+    sizeMultiplier = 1.0,
+    judder = false,
+    damageRatio = 0.35
 } = {}) {
     if (p >= 1.0) {
         return { offsetX: 0, offsetY: 0, shockAngle: 0 };
     }
 
+    const severity = Math.min(1.25, Math.max(0.20, Math.pow(Math.max(0.05, damageRatio) / 0.35, 0.75)));
+
     if (hasAttacker) {
         // Underdamped harmonic spring pushing away from attacker, then rebounding elastically
-        const spring = Math.sin(2.5 * Math.PI * p) * Math.exp(-3.5 * p);
-        const offset = spring * displacement * 1.5;
+        const spring = Math.sin(2.5 * Math.PI * p) * Math.exp(-2.8 * p);
+        const recoil = spring * displacement * 1.45;
 
-        // Subtle micro-rotational twitch (max ~3.5 degrees)
-        const shockAngle = enableRotation
-            ? Math.sin(3 * Math.PI * p) * Math.exp(-3.5 * p) * Math.min(3.5, 1.4 * sizeMultiplier)
+        // High-frequency workbench impact judder along and across the strike axis, scaled by hit severity
+        const axialJudder = judder
+            ? Math.sin(11 * Math.PI * p) * Math.pow(1 - p, 1.2) * displacement * 0.65 * severity
+            : 0;
+        const perpJudder = judder
+            ? Math.sin(15 * Math.PI * p) * Math.pow(1 - p, 1.35) * displacement * 0.45 * severity
             : 0;
 
+        const rotFreq = judder ? 9 : 3;
+        const baseRotAmp = judder
+            ? Math.min(6.0, 2.8 * sizeMultiplier)
+            : Math.min(3.5, 1.4 * sizeMultiplier);
+        const rotAmp = baseRotAmp * severity;
+        const shockAngle = enableRotation
+            ? Math.sin(rotFreq * Math.PI * p) * Math.exp(-3.2 * p) * rotAmp
+            : 0;
+
+        const totalAxial = recoil + axialJudder;
         return {
-            offsetX: nx * offset,
-            offsetY: ny * offset,
+            offsetX: (nx * totalAxial) - (ny * perpJudder),
+            offsetY: (ny * totalAxial) + (nx * perpJudder),
             shockAngle
         };
     }
 
     // Omnidirectional judder / tremor for untargeted or environmental damage
-    const jitter = Math.sin(6 * Math.PI * p) * Math.exp(-4.0 * p);
-    const offsetX = jitter * (displacement * 0.7);
-    const offsetY = Math.cos(6 * Math.PI * p) * Math.exp(-4.0 * p) * (displacement * 0.4);
-    const shockAngle = enableRotation ? (jitter * 2.0) : 0;
+    const freq = judder ? 12 : 6;
+    const decay = Math.exp(-3.2 * p);
+    const jitter = Math.sin(freq * Math.PI * p) * decay;
+    const offsetX = jitter * (displacement * (judder ? 0.95 : 0.7));
+    const offsetY = Math.cos((freq + 3) * Math.PI * p) * decay * (displacement * (judder ? 0.75 : 0.4));
+    const shockAngle = enableRotation ? (jitter * (judder ? 4.0 : 2.0) * severity) : 0;
 
     return {
         offsetX,
@@ -190,7 +212,7 @@ export function calculateTweenFrame(p, displacement, {
 }
 
 /**
- * Plays a non-destructive directional recoil and impact shudder on a token.
+ * Plays a non-destructive directional recoil and impact shake on a token.
  * Moves both token.mesh and token.pivot so Bloodshed wound overlays move in lockstep.
  *
  * @param {Token} targetToken
@@ -200,8 +222,9 @@ export function calculateTweenFrame(p, displacement, {
  * @param {number} [options.damageAmount=10]
  * @param {number} [options.damage] - Alias for damageAmount
  * @param {number} [options.maxHp]
+ * @param {string} [options.weight] - Optional hit weight tier ("graze" | "standard" | "heavy" | "critical")
  * @param {string} [options.scaleMode]
- * @param {number} [options.duration=210]
+ * @param {number} [options.duration]
  * @param {number} [options.overrideDistance]
  * @param {boolean} [options.enableRotation=true]
  */
@@ -223,18 +246,30 @@ export function shakeToken(targetToken, options = {}) {
 
     const damage = options.damageAmount ?? options.damage ?? 10;
     const sizeMultiplier = calculateSizeMultiplier(attackerToken?.actor, targetToken.actor);
-    const damageRatio = calculateDamageProportion(damage, options.maxHp ?? targetToken.actor);
+    const rawDamageRatio = calculateDamageProportion(damage, options.maxHp ?? targetToken.actor);
+    const damageRatio = options.weight === "critical"
+        ? Math.max(0.55, rawDamageRatio)
+        : rawDamageRatio;
     const scaleKey = options.scaleMode || SPLATTER_INTENSITY.VISCERAL;
     const intensityFactor = SHAKE_INTENSITY_FACTORS[scaleKey] ?? 1.0;
 
+    const tokenSpan = Math.max(targetToken.w ?? 0, targetToken.h ?? 0, canvas?.grid?.size ?? 100);
+    const gridScale = Math.max(1.0, tokenSpan / 100);
+
+    // Low-ratio hits (< 20% max HP) taper down smoothly so grazes feel like a light flinch
+    const lowEndTaper = damageRatio < 0.20 ? (0.45 + 0.55 * (damageRatio / 0.20)) : 1.0;
     const displacement = options.overrideDistance ?? calculateFlinchDisplacement({
         sizeMultiplier,
         damageRatio,
         intensityFactor,
-        baseDistance: 5.0
+        baseDistance: 9.0 * gridScale * lowEndTaper,
+        maxDisplacement: 24.0 * gridScale
     });
 
-    const duration = Math.max(60, Number(options.duration) || 210);
+    // Scale duration from 155ms (5% graze) up to 320ms (50%+ heavy/critical blow)
+    const severityNorm = Math.min(1.0, Math.max(0, (damageRatio - 0.05) / 0.45));
+    const defaultDuration = Math.round(155 + severityNorm * 165);
+    const duration = Math.max(60, Number(options.duration) || defaultDuration);
     const enableRotation = options.enableRotation !== false;
     const fallbackX = targetToken.center?.x ?? targetToken.x ?? 0;
     const fallbackY = targetToken.center?.y ?? targetToken.y ?? 0;
@@ -267,7 +302,9 @@ export function shakeToken(targetToken, options = {}) {
             nx,
             ny,
             enableRotation,
-            sizeMultiplier
+            sizeMultiplier,
+            judder: true,
+            damageRatio
         });
 
         const restingAngle = targetToken.document?.lockRotation ? 0 : (targetToken.document?.rotation || 0);

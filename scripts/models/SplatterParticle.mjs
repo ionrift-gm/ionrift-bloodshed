@@ -73,16 +73,201 @@ export function createShrapnelPolygon(radius, dryKind = "construct", shapeKind =
     return pts;
 }
 
+// ---- Wall Collision & Raycast Helpers -----------------------------------------
+
+/**
+ * Extract physical movement-blocking wall segments (excluding open doors and non-blocking window/ethereal walls)
+ * within the given world-space bounding box.
+ * @param {{minX: number, minY: number, maxX: number, maxY: number}} [bounds]
+ * @param {Array<Object>|Iterable<Object>} [rawWalls]
+ * @returns {Array<{x1: number, y1: number, x2: number, y2: number, dx: number, dy: number, len: number, ux: number, uy: number}>}
+ */
+export function collectBlockingWallSegments(bounds, rawWalls) {
+    const source = rawWalls
+        ?? globalThis.canvas?.walls?.placeables
+        ?? globalThis.canvas?.scene?.walls
+        ?? [];
+    const list = Array.isArray(source)
+        ? source
+        : (source && typeof source[Symbol.iterator] === "function" ? Array.from(source) : []);
+    if (!list.length) return [];
+
+    const segments = [];
+    for (let i = 0; i < list.length; i++) {
+        const item = list[i];
+        const doc = item?.document ?? item;
+        if (!doc) continue;
+
+        // Ignore walls that do not restrict movement (CONST.WALL_MOVEMENT_TYPES.NONE === 0)
+        if (doc.move === 0) continue;
+
+        // Ignore open doors (CONST.WALL_DOOR_TYPES.NONE === 0, CONST.WALL_DOOR_STATES.OPEN === 1)
+        if ((doc.door ?? 0) > 0 && doc.ds === 1) continue;
+
+        const c = doc.c ?? item?.c ?? item?.coords;
+        if (!Array.isArray(c) || c.length < 4) continue;
+
+        const x1 = Number(c[0]);
+        const y1 = Number(c[1]);
+        const x2 = Number(c[2]);
+        const y2 = Number(c[3]);
+        if (!Number.isFinite(x1) || !Number.isFinite(y1) || !Number.isFinite(x2) || !Number.isFinite(y2)) continue;
+
+        if (bounds) {
+            const segMinX = Math.min(x1, x2);
+            const segMaxX = Math.max(x1, x2);
+            const segMinY = Math.min(y1, y2);
+            const segMaxY = Math.max(y1, y2);
+            if (segMaxX < bounds.minX || segMinX > bounds.maxX || segMaxY < bounds.minY || segMinY > bounds.maxY) {
+                continue;
+            }
+        }
+
+        const dx = x2 - x1;
+        const dy = y2 - y1;
+        const len = Math.hypot(dx, dy);
+        if (len < 0.5) continue;
+
+        segments.push({
+            x1, y1, x2, y2,
+            dx, dy, len,
+            ux: dx / len,
+            uy: dy / len
+        });
+    }
+    return segments;
+}
+
+/**
+ * Find the closest intersection along segment (ax, ay) -> (bx, by) against blocking wall segments.
+ * @param {number} ax
+ * @param {number} ay
+ * @param {number} bx
+ * @param {number} by
+ * @param {Array<Object>} walls
+ * @returns {{t: number, x: number, y: number, normalX: number, normalY: number, tangentX: number, tangentY: number, wallAngle: number}|null}
+ */
+export function raycastWallSegments(ax, ay, bx, by, walls) {
+    if (!Array.isArray(walls) || !walls.length) return null;
+    const rx = bx - ax;
+    const ry = by - ay;
+    if (Math.abs(rx) < 1e-5 && Math.abs(ry) < 1e-5) return null;
+
+    let bestT = Infinity;
+    let bestWall = null;
+
+    for (let i = 0; i < walls.length; i++) {
+        const w = walls[i];
+        const denom = rx * w.dy - ry * w.dx;
+        if (Math.abs(denom) < 1e-6) continue;
+
+        const qpx = w.x1 - ax;
+        const qpy = w.y1 - ay;
+        const t = (qpx * w.dy - qpy * w.dx) / denom;
+        if (t < -1e-4 || t > 1.0 + 1e-4 || t >= bestT) continue;
+
+        const u = (qpx * ry - qpy * rx) / denom;
+        if (u < -1e-4 || u > 1.0 + 1e-4) continue;
+
+        bestT = Math.max(0, Math.min(1, t));
+        bestWall = w;
+    }
+
+    if (!bestWall) return null;
+
+    let nx = -bestWall.uy;
+    let ny = bestWall.ux;
+    if (nx * rx + ny * ry > 0) {
+        nx = -nx;
+        ny = -ny;
+    }
+
+    const dotTan = rx * bestWall.ux + ry * bestWall.uy;
+    const tanSign = dotTan >= 0 ? 1 : -1;
+    const tangentX = bestWall.ux * tanSign;
+    const tangentY = bestWall.uy * tanSign;
+
+    return {
+        t: bestT,
+        x: ax + rx * bestT,
+        y: ay + ry * bestT,
+        normalX: nx,
+        normalY: ny,
+        normalAngle: Math.atan2(ny, nx),
+        tangentX,
+        tangentY,
+        wallAngle: Math.atan2(tangentY, tangentX)
+    };
+}
+
+/**
+ * Constrain a target point (px, py) so it remains on the origin (originX, originY) side of any wall,
+ * respecting a minimum clearance radius from the wall face so pools sit visibly clear of wall shadows.
+ * @param {number} originX
+ * @param {number} originY
+ * @param {number} px
+ * @param {number} py
+ * @param {number} [clearance=10.0]
+ * @param {Array<Object>} [walls=[]]
+ * @returns {{x: number, y: number, hit: Object|null}}
+ */
+export function constrainPointAgainstWalls(originX, originY, px, py, clearance = 10.0, walls = []) {
+    if (!Array.isArray(walls) || !walls.length) {
+        return { x: px, y: py, hit: null };
+    }
+
+    let x = px;
+    let y = py;
+    const hit = raycastWallSegments(originX, originY, x, y, walls);
+    if (hit) {
+        const distToWall = Math.hypot(hit.x - originX, hit.y - originY);
+        const safeClearance = Math.min(Math.max(3.0, distToWall * 0.72), clearance);
+        x = hit.x + hit.normalX * safeClearance;
+        y = hit.y + hit.normalY * safeClearance;
+    }
+
+    if (clearance > 2.2) {
+        for (let i = 0; i < walls.length; i++) {
+            const w = walls[i];
+            const vx = x - w.x1;
+            const vy = y - w.y1;
+            const proj = Math.max(0, Math.min(w.len, vx * w.ux + vy * w.uy));
+            const cx = w.x1 + w.ux * proj;
+            const cy = w.y1 + w.uy * proj;
+            const dist = Math.hypot(x - cx, y - cy);
+            if (dist < clearance) {
+                let nx = -w.uy;
+                let ny = w.ux;
+                if ((originX - cx) * nx + (originY - cy) * ny < 0) {
+                    nx = -nx;
+                    ny = -ny;
+                }
+                const distOriginToWall = Math.hypot(originX - cx, originY - cy);
+                const safeClearance = Math.min(Math.max(3.0, distOriginToWall * 0.72), clearance);
+                x = cx + nx * safeClearance;
+                y = cy + ny * safeClearance;
+            }
+        }
+    }
+
+    return { x, y, hit };
+}
+
 /**
  * Build spine geometry and progressive satellites for a 0.10s growing floor slice,
- * piercing exit jet, or ragged trail drag smear.
+ * piercing exit jet, or ragged trail drag smear. When hitting a wall, pools and rolls
+ * blood back away from the wall edge so it remains visible outside the wall shadow.
  * @param {Object} opts
  * @param {() => number} [rng=Math.random]
  * @returns {Object}
  */
 export function buildGrowingSliceSpec(opts, rng = Math.random) {
     const {
-        sx, sy, cx, cy, ex, ey,
+        sx: rawSx, sy: rawSy,
+        cx: rawCx, cy: rawCy,
+        ex: rawEx, ey: rawEy,
+        originX, originY,
+        walls = [],
         maxHalfWidth = 2.5,
         palette = PALETTES.humanoid,
         mistSide = 1,
@@ -94,6 +279,30 @@ export function buildGrowingSliceSpec(opts, rng = Math.random) {
         durationMs = SLICE_GROW_DURATION_MS
     } = opts;
 
+    let sx = rawSx;
+    let sy = rawSy;
+    let cx = rawCx;
+    let cy = rawCy;
+    let ex = rawEx;
+    let ey = rawEy;
+    let wallPool = null;
+
+    if (walls.length > 0 && typeof originX === "number" && typeof originY === "number") {
+        const startHit = raycastWallSegments(originX, originY, sx, sy, walls);
+        if (startHit) {
+            const distToOrigin = Math.hypot(startHit.x - originX, startHit.y - originY);
+            const inset = Math.min(Math.max(3.0, distToOrigin * 0.65), 10.0);
+            sx = startHit.x + startHit.normalX * inset;
+            sy = startHit.y + startHit.normalY * inset;
+            const rollBackLen = Math.min(22, Math.max(8, distToOrigin * 0.55));
+            const rollAngle = startHit.normalAngle + (rng() - 0.5) * 0.45;
+            ex = sx + Math.cos(rollAngle) * rollBackLen;
+            ey = sy + Math.sin(rollAngle) * rollBackLen;
+            cx = (sx + ex) * 0.5;
+            cy = (sy + ey) * 0.5;
+        }
+    }
+
     const steps = 28;
     const spinePts = [];
     const satellites = [];
@@ -103,11 +312,14 @@ export function buildGrowingSliceSpec(opts, rng = Math.random) {
     const phase = rng() * Math.PI * 2;
     const smearPeakShift = 0.25 + rng() * 0.45;
 
+    let prevX = sx;
+    let prevY = sy;
+
     for (let i = 0; i <= steps; i++) {
         const t = i / steps;
         const inv = 1 - t;
-        const px = inv * inv * sx + 2 * inv * t * cx + t * t * ex;
-        const py = inv * inv * sy + 2 * inv * t * cy + t * t * ey;
+        let px = inv * inv * sx + 2 * inv * t * cx + t * t * ex;
+        let py = inv * inv * sy + 2 * inv * t * cy + t * t * ey;
 
         const tx = 2 * inv * (cx - sx) + 2 * t * (ex - cx);
         const ty = 2 * inv * (cy - sy) + 2 * t * (ey - cy);
@@ -121,11 +333,158 @@ export function buildGrowingSliceSpec(opts, rng = Math.random) {
             const bell = Math.sin(Math.pow(t, smearPeakShift / 0.5) * Math.PI);
             const frictionRagged = Math.max(0.18, 0.68 + 0.38 * Math.sin(t * Math.PI * freq1 + phase) + 0.24 * Math.cos(t * Math.PI * freq2 - phase));
             w = Math.max(0.2, maxHalfWidth * bell * frictionRagged);
+        } else if (envelopeMode === "pierce") {
+            const rampIn = Math.min(1.0, (t + 0.12) * 3.8);
+            const tipTaper = t < 0.72 ? (1.0 - t * 0.22) : Math.max(0.08, (1.0 - t) / 0.28);
+            const undulation = 0.88 + 0.12 * Math.sin(t * Math.PI * freq1 + phase);
+            w = Math.max(0.35, maxHalfWidth * rampIn * tipTaper * undulation);
         } else {
             const envelope = Math.sin(Math.pow(t, 0.42) * Math.PI) * Math.pow(1 - t * 0.74, 1.4);
             const undulation = 0.72 + 0.28 * Math.sin(t * Math.PI * freq1 + phase) + 0.14 * Math.cos(t * Math.PI * freq2);
             w = Math.max(0.25, maxHalfWidth * envelope * undulation);
         }
+
+        if (walls.length > 0 && i > 0) {
+            const wallHit = raycastWallSegments(prevX, prevY, px, py, walls);
+            if (wallHit) {
+                const refX = typeof originX === "number" ? originX : sx;
+                const refY = typeof originY === "number" ? originY : sy;
+                const distToOrigin = Math.hypot(wallHit.x - refX, wallHit.y - refY);
+                const maxSafeOut = Math.max(6.0, distToOrigin * 0.66);
+
+                // Flare out any already-pushed spine points near the wall so the stream widens into the impact
+                for (let k = Math.max(1, spinePts.length - 3); k < spinePts.length; k++) {
+                    const flare = 1.35 + 0.45 * (k - (spinePts.length - 4));
+                    spinePts[k].w *= flare;
+                    spinePts[k].lx = spinePts[k].x + spinePts[k].nx * spinePts[k].w;
+                    spinePts[k].ly = spinePts[k].y + spinePts[k].ny * spinePts[k].w;
+                    spinePts[k].rx = spinePts[k].x - spinePts[k].nx * spinePts[k].w;
+                    spinePts[k].ry = spinePts[k].y - spinePts[k].ny * spinePts[k].w;
+                }
+
+                const tipInset = Math.min(maxSafeOut, 8.0);
+                px = wallHit.x + wallHit.normalX * tipInset;
+                py = wallHit.y + wallHit.normalY * tipInset;
+                const tipW = Math.max(2.4, maxHalfWidth * 1.95);
+                spinePts.push({
+                    x: px, y: py, nx, ny, w: tipW, t: 1.0, tangentAngle,
+                    lx: px + nx * tipW,
+                    ly: py + ny * tipW,
+                    rx: px - nx * tipW,
+                    ry: py - ny * tipW
+                });
+
+                const anchorOutX = wallHit.x + wallHit.normalX * Math.min(maxSafeOut, 15.0);
+                const anchorOutY = wallHit.y + wallHit.normalY * Math.min(maxSafeOut, 15.0);
+
+                // 1. Wide 3-lobe wall-base pool band sitting 15-24px out (clear of Foundry's ~16-18px fog-of-war skirt)
+                wallPool = [];
+                const poolSpecs = [
+                    { side: 0, lat: (rng() - 0.5) * 6.0, out: 15.5 + rng() * 4.5, rMult: 1.85 + rng() * 0.45, minR: 5.2 },
+                    { side: -1, lat: -(11.0 + rng() * 11.0), out: 16.5 + rng() * 5.5, rMult: 1.48 + rng() * 0.40, minR: 4.3 },
+                    { side: 1, lat: 11.0 + rng() * 11.0, out: 16.5 + rng() * 5.5, rMult: 1.48 + rng() * 0.40, minR: 4.3 }
+                ];
+                for (const ps of poolSpecs) {
+                    const outDist = Math.min(maxSafeOut, ps.out);
+                    const rawPx = wallHit.x + wallHit.normalX * outDist + wallHit.tangentX * ps.lat;
+                    const rawPy = wallHit.y + wallHit.normalY * outDist + wallHit.tangentY * ps.lat;
+                    const clampedP = constrainPointAgainstWalls(anchorOutX, anchorOutY, rawPx, rawPy, 9.0, walls);
+                    const dirX = ps.side === 0 ? wallHit.normalX : (wallHit.tangentX * ps.side * 0.72 + wallHit.normalX * 0.28);
+                    const dirY = ps.side === 0 ? wallHit.normalY : (wallHit.tangentY * ps.side * 0.72 + wallHit.normalY * 0.28);
+                    wallPool.push({
+                        x: clampedP.x,
+                        y: clampedP.y,
+                        r: Math.max(ps.minR, maxHalfWidth * ps.rMult),
+                        angle: Math.atan2(dirY, dirX),
+                        palette
+                    });
+                }
+
+                // 2. Thick lateral baseboard pool lobes spanning -24px..+24px along the wall & 13..24px out from wall
+                for (let pIdx = 0; pIdx < 7; pIdx++) {
+                    const frac = (pIdx / 6) * 2 - 1; // -1 to +1 across the impact
+                    const latShift = frac * (16.0 + rng() * 9.0) + (rng() - 0.5) * 4.0;
+                    const outDist = Math.min(maxSafeOut, 13.5 + (1 - Math.abs(frac) * 0.35) * (5.5 + rng() * 5.5));
+                    const rawLx = wallHit.x + wallHit.normalX * outDist + wallHit.tangentX * latShift;
+                    const rawLy = wallHit.y + wallHit.normalY * outDist + wallHit.tangentY * latShift;
+                    const clampedL = constrainPointAgainstWalls(anchorOutX, anchorOutY, rawLx, rawLy, 8.5, walls);
+                    const lobeR = Math.max(2.4, maxHalfWidth * ((1.45 - Math.abs(frac) * 0.42) + rng() * 0.35));
+                    satellites.push({
+                        t: Math.min(1, t + Math.abs(frac) * 0.05),
+                        kind: "dot",
+                        x: clampedL.x,
+                        y: clampedL.y,
+                        r: lobeR,
+                        color: pIdx % 3 === 0 ? palette.dark : pickPaletteTone(palette, rng),
+                        alpha: 0.94
+                    });
+                }
+
+                // 3. Bold sideways wall-deflection smears shooting LEFT and RIGHT along the fog-of-war border
+                for (const sideSign of [-1, 1]) {
+                    for (let sIdx = 0; sIdx < 2; sIdx++) {
+                        const outDist = Math.min(maxSafeOut, 15.0 + sIdx * 3.5 + rng() * 4.0);
+                        const latStart = sideSign * (4.0 + sIdx * 7.5 + rng() * 4.5);
+                        const rawSx = wallHit.x + wallHit.normalX * outDist + wallHit.tangentX * latStart;
+                        const rawSy = wallHit.y + wallHit.normalY * outDist + wallHit.tangentY * latStart;
+                        const clampedS = constrainPointAgainstWalls(anchorOutX, anchorOutY, rawSx, rawSy, 8.5, walls);
+
+                        // Angle runs sideways along the wall (±tangent) tilted 18-34% outward into the visible room
+                        const outMix = 0.18 + sIdx * 0.08 + rng() * 0.10;
+                        const dirX = wallHit.tangentX * sideSign * (1 - outMix) + wallHit.normalX * outMix;
+                        const dirY = wallHit.tangentY * sideSign * (1 - outMix) + wallHit.normalY * outMix;
+                        const sideAngle = Math.atan2(dirY, dirX);
+
+                        const headR = Math.max(2.3, maxHalfWidth * (1.15 - sIdx * 0.22 + rng() * 0.32));
+                        const smearLen = headR * (4.2 + rng() * 3.2);
+                        satellites.push({
+                            t: Math.min(1, t + 0.03 + sIdx * 0.03),
+                            kind: "smear",
+                            x: clampedS.x,
+                            y: clampedS.y,
+                            headR,
+                            smearLen,
+                            angle: sideAngle,
+                            color: sIdx === 0 ? palette.primary : pickPaletteTone(palette, rng),
+                            alpha: 0.94,
+                            preBeads: [
+                                { distOffset: 2.0 + rng() * 3.2, latOffset: (rng() - 0.5) * 1.6, r: Math.max(0.75, headR * 0.42) }
+                            ]
+                        });
+                    }
+                }
+
+                // 4. Outward roll-back tongues oozing from the wide lateral pool toward the room
+                for (const sideSign of [-1, 1]) {
+                    const outDist = Math.min(maxSafeOut, 17.5 + rng() * 4.5);
+                    const latShift = sideSign * (7.0 + rng() * 10.0);
+                    const rawRx = wallHit.x + wallHit.normalX * outDist + wallHit.tangentX * latShift;
+                    const rawRy = wallHit.y + wallHit.normalY * outDist + wallHit.tangentY * latShift;
+                    const clampedR = constrainPointAgainstWalls(anchorOutX, anchorOutY, rawRx, rawRy, 8.5, walls);
+                    const rivR = Math.max(1.8, maxHalfWidth * (0.82 + rng() * 0.32));
+                    const rollDirX = wallHit.normalX * 0.72 + wallHit.tangentX * sideSign * 0.28;
+                    const rollDirY = wallHit.normalY * 0.72 + wallHit.tangentY * sideSign * 0.28;
+                    satellites.push({
+                        t: Math.min(1, t + 0.05),
+                        kind: "smear",
+                        x: clampedR.x,
+                        y: clampedR.y,
+                        headR: rivR,
+                        smearLen: rivR * (2.8 + rng() * 2.4),
+                        angle: Math.atan2(rollDirY, rollDirX),
+                        color: pickPaletteTone(palette, rng),
+                        alpha: 0.92,
+                        preBeads: [
+                            { distOffset: 1.8 + rng() * 2.6, latOffset: (rng() - 0.5) * 1.2, r: Math.max(0.65, rivR * 0.40) }
+                        ]
+                    });
+                }
+                break;
+            }
+        }
+
+        prevX = px;
+        prevY = py;
 
         spinePts.push({
             x: px, y: py, nx, ny, w, t, tangentAngle,
@@ -139,11 +498,26 @@ export function buildGrowingSliceSpec(opts, rng = Math.random) {
             const side = mistSide !== 0 ? mistSide : (rng() < 0.5 ? 1 : -1);
             if (rng() < 0.42 * mistDensity) {
                 const dist = w + 1.8 + rng() * (11 * (1 - t * 0.45));
-                const bx = px + nx * side * dist;
-                const by = py + ny * side * dist;
+                let bx = px + nx * side * dist;
+                let by = py + ny * side * dist;
                 const headR = (1.1 + rng() * 1.9) * (1 - t * 0.35) * (0.75 + 0.25 * mistDensity);
                 const smearLen = headR * (2.2 + rng() * 2.1);
-                const peelAngle = tangentAngle + side * (0.12 + rng() * 0.22);
+                let peelAngle = tangentAngle + side * (0.12 + rng() * 0.22);
+
+                if (walls.length > 0) {
+                    const mHit = raycastWallSegments(px, py, bx, by, walls);
+                    if (mHit) {
+                        const rollDist = 9.0 + rng() * 10.0;
+                        bx = mHit.x + mHit.normalX * rollDist;
+                        by = mHit.y + mHit.normalY * rollDist;
+                        peelAngle = mHit.normalAngle + (rng() - 0.5) * 0.50;
+                    } else {
+                        const tailHit = raycastWallSegments(bx, by, bx + Math.cos(peelAngle) * smearLen, by + Math.sin(peelAngle) * smearLen, walls);
+                        if (tailHit) {
+                            peelAngle = tailHit.normalAngle + (rng() - 0.5) * 0.50;
+                        }
+                    }
+                }
 
                 satellites.push({
                     t,
@@ -166,9 +540,19 @@ export function buildGrowingSliceSpec(opts, rng = Math.random) {
                 for (let m = 0; m < mistDots; m++) {
                     const mSide = rng() < 0.78 ? side : -side;
                     const mDist = w + 2.0 + Math.pow(rng(), 1.4) * (10 + 9 * mistDensity);
-                    const mx = px + nx * mSide * mDist + (rng() - 0.5) * 4;
-                    const my = py + ny * mSide * mDist + (rng() - 0.5) * 4;
+                    let mx = px + nx * mSide * mDist + (rng() - 0.5) * 4;
+                    let my = py + ny * mSide * mDist + (rng() - 0.5) * 4;
                     const mr = 0.65 + rng() * 1.35;
+
+                    if (walls.length > 0) {
+                        const dHit = raycastWallSegments(px, py, mx, my, walls);
+                        if (dHit) {
+                            const rollDist = 8.0 + rng() * 10.0;
+                            mx = dHit.x + dHit.normalX * rollDist + dHit.tangentX * ((rng() - 0.5) * 5.0);
+                            my = dHit.y + dHit.normalY * rollDist + dHit.tangentY * ((rng() - 0.5) * 5.0);
+                        }
+                    }
+
                     satellites.push({
                         t: Math.min(1, t + rng() * 0.08),
                         kind: "dot",
@@ -183,13 +567,59 @@ export function buildGrowingSliceSpec(opts, rng = Math.random) {
         }
     }
 
+    // Re-normalize spine point `t` values in case the slice was clipped early by a wall
+    if (spinePts.length >= 2 && spinePts.length <= steps) {
+        const lastIdx = spinePts.length - 1;
+        for (let i = 0; i <= lastIdx; i++) {
+            spinePts[i].t = i / lastIdx;
+        }
+    }
+
+    const anchorX = spinePts.length > 0 ? spinePts[0].x : sx;
+    const anchorY = spinePts.length > 0 ? spinePts[0].y : sy;
     for (const dash of extraDashes) {
+        if (walls.length > 0) {
+            const dHit = raycastWallSegments(anchorX, anchorY, dash.x, dash.y, walls);
+            if (dHit) {
+                const refX = typeof originX === "number" ? originX : anchorX;
+                const refY = typeof originY === "number" ? originY : anchorY;
+                const distToOrigin = Math.hypot(dHit.x - refX, dHit.y - refY);
+                const maxSafeOut = Math.max(6.0, distToOrigin * 0.66);
+                const outDist = Math.min(maxSafeOut, 15.0 + rng() * 9.0);
+                const sideSign = rng() < 0.5 ? -1 : 1;
+                const latSpread = sideSign * (5.0 + rng() * 15.0);
+                const anchorOutX = dHit.x + dHit.normalX * Math.min(maxSafeOut, 15.0);
+                const anchorOutY = dHit.y + dHit.normalY * Math.min(maxSafeOut, 15.0);
+                const clampedD = constrainPointAgainstWalls(
+                    anchorOutX,
+                    anchorOutY,
+                    dHit.x + dHit.normalX * outDist + dHit.tangentX * latSpread,
+                    dHit.y + dHit.normalY * outDist + dHit.tangentY * latSpread,
+                    8.5,
+                    walls
+                );
+                const dirX = dHit.tangentX * sideSign * 0.76 + dHit.normalX * 0.24;
+                const dirY = dHit.tangentY * sideSign * 0.76 + dHit.normalY * 0.24;
+                satellites.push({
+                    ...dash,
+                    x: clampedD.x,
+                    y: clampedD.y,
+                    headR: (dash.headR || 1.6) * 1.45,
+                    smearLen: (dash.headR || 1.6) * (3.4 + rng() * 2.8),
+                    angle: Math.atan2(dirY, dirX),
+                    preBeads: []
+                });
+                continue;
+            }
+        }
         satellites.push(dash);
     }
 
     return {
         spinePts,
         satellites,
+        wallPool,
+        wallClipped: Boolean(wallPool),
         palette,
         delayMs,
         durationMs: Math.max(20, durationMs)
@@ -224,6 +654,14 @@ export function createWeaponFloorSignatureSpecs(opts, rng = Math.random) {
         return { growingSlices, immediateSmears, immediatePuddles };
     }
 
+    const wallBoundRadius = tokenRadius + 160;
+    const walls = opts.walls ?? collectBlockingWallSegments({
+        minX: x - wallBoundRadius,
+        minY: y - wallBoundRadius,
+        maxX: x + wallBoundRadius,
+        maxY: y + wallBoundRadius
+    });
+
     if (weapon === "slashing") {
         const numSlices = weightCfg.sliceCount;
         const baseRimReach = (18 + 46 * weightCfg.speedMult) * scaleCfg.sliceLenMult;
@@ -254,6 +692,8 @@ export function createWeaponFloorSignatureSpecs(opts, rng = Math.random) {
 
             growingSlices.push(buildGrowingSliceSpec({
                 sx, sy, cx, cy, ex, ey,
+                originX: x, originY: y,
+                walls,
                 maxHalfWidth,
                 palette,
                 mistSide: swingParity,
@@ -269,40 +709,41 @@ export function createWeaponFloorSignatureSpecs(opts, rng = Math.random) {
         const pierceAngle = angle + (rng() - 0.5) * 0.32;
         const perp = pierceAngle + Math.PI / 2;
 
-        const entryX = x - Math.cos(angle) * (tokenRadius * (0.92 + rng() * 0.10)) + Math.cos(perpBase) * (pierceLatOffset * 0.65);
-        const entryY = y - Math.sin(angle) * (tokenRadius * (0.92 + rng() * 0.10)) + Math.sin(perpBase) * (pierceLatOffset * 0.65);
+        const rawEntryX = x - Math.cos(angle) * (tokenRadius * (0.92 + rng() * 0.10)) + Math.cos(perpBase) * (pierceLatOffset * 0.65);
+        const rawEntryY = y - Math.sin(angle) * (tokenRadius * (0.92 + rng() * 0.10)) + Math.sin(perpBase) * (pierceLatOffset * 0.65);
+        const entryClamped = constrainPointAgainstWalls(x, y, rawEntryX, rawEntryY, 9.5, walls);
         immediateSmears.push({
-            x: entryX,
-            y: entryY,
+            x: entryClamped.x,
+            y: entryClamped.y,
             headR: 1.4 + weightCfg.mult * (0.9 + rng() * 0.5),
             smearDist: 4.0 + rng() * 3.5,
-            angle: angle + Math.PI + (rng() - 0.5) * 0.35,
+            angle: entryClamped.hit ? entryClamped.hit.normalAngle : (angle + Math.PI + (rng() - 0.5) * 0.35),
             color: palette.dark,
             alpha: 0.88,
             withBeads: false
         });
 
-        const exitStart = tokenRadius * (0.86 + rng() * 0.12);
-        const jetLen = (15 + 42 * weightCfg.speedMult) * (0.82 + rng() * 0.42) * scaleCfg.sliceLenMult;
+        const exitStart = tokenRadius * (0.72 + rng() * 0.12);
+        const jetLen = (32 + 58 * weightCfg.speedMult) * (0.88 + rng() * 0.34) * scaleCfg.sliceLenMult;
         const sx = x + Math.cos(angle) * exitStart + Math.cos(perpBase) * pierceLatOffset;
         const sy = y + Math.sin(angle) * exitStart + Math.sin(perpBase) * pierceLatOffset;
         const ex = sx + Math.cos(pierceAngle) * jetLen;
         const ey = sy + Math.sin(pierceAngle) * jetLen;
-        const jetArch = (rng() - 0.5) * jetLen * 0.10;
+        const jetArch = (rng() - 0.5) * jetLen * 0.025;
         const cx = (sx + ex) * 0.5 + Math.cos(perp) * jetArch;
         const cy = (sy + ey) * 0.5 + Math.sin(perp) * jetArch;
-        const maxHalfWidth = (1.3 + rng() * 0.5) + weightCfg.mult * (1.7 + rng() * 0.6);
+        const maxHalfWidth = (2.1 + rng() * 0.6) + weightCfg.mult * (2.4 + rng() * 0.7);
 
         const extraDashes = [];
         const dashCount = Math.max(2, Math.round(weightCfg.mult * (2.6 + rng() * 1.6)));
-        const maxTerminalTail = (12 + 16 * weightCfg.speedMult) * scaleCfg.sliceLenMult;
+        const maxTerminalTail = (14 + 20 * weightCfg.speedMult) * scaleCfg.sliceLenMult;
         for (let d = 0; d < dashCount; d++) {
             const frac = (d + 0.3 + rng() * 0.4) / dashCount;
             const dist = jetLen + 3 + frac * maxTerminalTail + rng() * 6;
-            const jitter = (rng() - 0.5) * 6.0;
+            const jitter = (rng() - 0.5) * 4.5;
             const bx = sx + Math.cos(pierceAngle) * dist + Math.cos(perp) * jitter;
             const by = sy + Math.sin(pierceAngle) * dist + Math.sin(perp) * jitter;
-            const br = Math.max(0.95, (2.0 - frac * 1.0) * Math.sqrt(weightCfg.mult) * (0.85 + rng() * 0.4));
+            const br = Math.max(1.05, (2.2 - frac * 1.0) * Math.sqrt(weightCfg.mult) * (0.85 + rng() * 0.4));
 
             extraDashes.push({
                 t: Math.min(0.98, 0.72 + frac * 0.26),
@@ -310,10 +751,10 @@ export function createWeaponFloorSignatureSpecs(opts, rng = Math.random) {
                 x: bx,
                 y: by,
                 headR: br,
-                smearLen: br * (2.4 + rng() * 2.5),
-                angle: pierceAngle + (rng() - 0.5) * 0.18,
+                smearLen: br * (2.8 + rng() * 2.8),
+                angle: pierceAngle + (rng() - 0.5) * 0.14,
                 color: pickPaletteTone(palette, rng),
-                alpha: 0.92,
+                alpha: 0.94,
                 preBeads: [
                     { distOffset: 1.8 + rng() * 2.8, latOffset: (rng() - 0.5) * 1.0, r: Math.max(0.55, br * 0.34) }
                 ]
@@ -322,32 +763,105 @@ export function createWeaponFloorSignatureSpecs(opts, rng = Math.random) {
 
         growingSlices.push(buildGrowingSliceSpec({
             sx, sy, cx, cy, ex, ey,
+            originX: x, originY: y,
+            walls,
             maxHalfWidth,
             palette,
             mistSide: 0,
             includeMist: true,
-            mistDensity: weightCfg.mistDensity,
+            mistDensity: weightCfg.mistDensity * 0.42,
+            envelopeMode: "pierce",
             extraDashes,
             delayMs: 0,
             durationMs: SLICE_GROW_DURATION_MS
         }, rng));
+
+        if (weightCfg.mult >= 0.85) {
+            const secSide = rng() < 0.5 ? 1 : -1;
+            const secOffset = secSide * (maxHalfWidth + 2.4 + rng() * 3.0);
+            const s2x = sx + Math.cos(perp) * secOffset + Math.cos(pierceAngle) * (4 + rng() * 6);
+            const s2y = sy + Math.sin(perp) * secOffset + Math.sin(pierceAngle) * (4 + rng() * 6);
+            const s2Angle = pierceAngle + secSide * (0.04 + rng() * 0.08);
+            const s2Len = jetLen * (0.58 + rng() * 0.24);
+            const e2x = s2x + Math.cos(s2Angle) * s2Len;
+            const e2y = s2y + Math.sin(s2Angle) * s2Len;
+
+            growingSlices.push(buildGrowingSliceSpec({
+                sx: s2x, sy: s2y,
+                cx: (s2x + e2x) * 0.5, cy: (s2y + e2y) * 0.5,
+                ex: e2x, ey: e2y,
+                originX: x, originY: y,
+                walls,
+                maxHalfWidth: maxHalfWidth * (0.44 + rng() * 0.14),
+                palette,
+                mistSide: secSide,
+                includeMist: false,
+                mistDensity: 0,
+                envelopeMode: "pierce",
+                delayMs: 14,
+                durationMs: SLICE_GROW_DURATION_MS
+            }, rng));
+        }
     } else if (weapon === "bludgeoning") {
         const puddleCenters = Math.max(2, Math.round(weightCfg.mult * 4));
         for (let c = 0; c < puddleCenters; c++) {
-            const spreadA = angle + (rng() - 0.5) * Math.PI * 1.35;
-            const dist = tokenRadius * (0.95 + rng() * 0.20) + (6 + rng() * 22 * weightCfg.speedMult * scaleCfg.sliceLenMult);
-            const px = x + Math.cos(spreadA) * dist;
-            const py = y + Math.sin(spreadA) * dist;
-            const pr = (3.5 + rng() * 5.0) * Math.pow(weightCfg.mult, 0.55);
+            const isInnerFootprint = (c === 0 && puddleCenters >= 2 && rng() < 0.70) || rng() < 0.28;
+            const spreadA = isInnerFootprint
+                ? (rng() * Math.PI * 2)
+                : (angle + (rng() - 0.5) * Math.PI * 1.35);
+            const dist = isInnerFootprint
+                ? (tokenRadius * (0.18 + rng() * 0.68))
+                : (tokenRadius * (0.86 + rng() * 0.24) + (4 + rng() * 22 * weightCfg.speedMult * scaleCfg.sliceLenMult));
+            const rawPx = x + Math.cos(spreadA) * dist;
+            const rawPy = y + Math.sin(spreadA) * dist;
+            const pr = (3.2 + rng() * 4.8) * Math.pow(weightCfg.mult, 0.55) * (isInnerFootprint ? 0.85 : 1.0);
+            const clamped = constrainPointAgainstWalls(x, y, rawPx, rawPy, pr * 0.75 + 9.0, walls);
 
             immediatePuddles.push({
-                x: px,
-                y: py,
+                x: clamped.x,
+                y: clamped.y,
                 r: pr,
-                angle: spreadA,
+                angle: clamped.hit ? clamped.hit.normalAngle : spreadA,
                 palette
             });
         }
+    }
+
+    // Add wall-impact roll-back pools from any slices/jets that collided with a wall
+    for (const slice of growingSlices) {
+        if (Array.isArray(slice.wallPool)) {
+            immediatePuddles.push(...slice.wallPool);
+        } else if (slice.wallPool) {
+            immediatePuddles.push(slice.wallPool);
+        }
+    }
+
+    // Occasional under-token drips & spatters inside the footprint so moving away never leaves a clean circular aperture
+    const underDropCount = Math.max(1, Math.round((1 + rng() * 2.2) * Math.pow(weightCfg.mult, 0.5)));
+    for (let u = 0; u < underDropCount; u++) {
+        const uAngle = angle + (rng() - 0.5) * Math.PI * 1.65;
+        const uDist = tokenRadius * (0.14 + Math.pow(rng(), 0.85) * 0.72);
+        const rawUx = x + Math.cos(uAngle) * uDist;
+        const rawUy = y + Math.sin(uAngle) * uDist;
+        const headR = (1.15 + rng() * 2.1) * Math.pow(Math.max(0.4, weightCfg.mult), 0.30);
+        const isDrip = rng() < 0.52;
+        const smearDist = isDrip ? 0 : headR * (1.2 + rng() * 2.1) * scaleCfg.smearLenMult;
+        let smearAngle = angle + (rng() - 0.5) * 0.95;
+        const clampedU = constrainPointAgainstWalls(x, y, rawUx, rawUy, headR + 8.0, walls);
+        if (clampedU.hit) {
+            smearAngle = clampedU.hit.normalAngle + (rng() - 0.5) * 0.45;
+        }
+
+        immediateSmears.push({
+            x: clampedU.x,
+            y: clampedU.y,
+            headR,
+            smearDist,
+            angle: smearAngle,
+            color: pickPaletteTone(palette, rng),
+            alpha: 0.88 + rng() * 0.10,
+            withBeads: !isDrip && smearDist > headR * 1.5
+        });
     }
 
     return { growingSlices, immediateSmears, immediatePuddles };
@@ -389,6 +903,14 @@ export function createSplatterBurstParticles(opts, maxCount = 150, rng = Math.ra
     const palette = explicitPalette || resolvePalette(biology);
     const weightCfg = resolveHitWeight({ weight, isCritical, damageAmount, maxHp, intensity });
     const scaleCfg = resolveScaleProfile(scaleMode);
+
+    const wallBoundRadius = tokenRadius + 180;
+    const walls = opts.walls ?? collectBlockingWallSegments({
+        minX: x - wallBoundRadius,
+        minY: y - wallBoundRadius,
+        maxX: x + wallBoundRadius,
+        maxY: y + wallBoundRadius
+    });
 
     // DRY SHRAPNEL & BONE DEBRIS (Construct & Skeleton — discrete solid chips that bounce once, ZERO liquid lines!)
     if (palette.material === "dry") {
@@ -449,14 +971,39 @@ export function createSplatterBurstParticles(opts, maxCount = 150, rng = Math.ra
                 zVel = 1.7 + rng() * 1.8;
             }
 
-            const spawnDist = tokenRadius * (0.98 + rng() * 0.24);
-            const spawnX = x + Math.cos(spawnAngle) * spawnDist;
-            const spawnY = y + Math.sin(spawnAngle) * spawnDist;
+            let allowUnderToken = !weightCfg.isGraze && (i % 4 === 1 || rng() < 0.16);
+            const spawnDist = allowUnderToken
+                ? tokenRadius * (0.18 + rng() * 0.62)
+                : tokenRadius * (0.86 + rng() * 0.28);
+            const effectiveSpeed = allowUnderToken ? speed * (0.35 + rng() * 0.35) : speed;
+            let spawnX = x + Math.cos(spawnAngle) * spawnDist;
+            let spawnY = y + Math.sin(spawnAngle) * spawnDist;
+            let vx = Math.cos(dir) * effectiveSpeed;
+            let vy = Math.sin(dir) * effectiveSpeed;
+
+            if (walls.length > 0) {
+                const spawnHit = raycastWallSegments(x, y, spawnX, spawnY, walls);
+                if (spawnHit) {
+                    const distToOrigin = Math.hypot(spawnHit.x - x, spawnHit.y - y);
+                    const rollDist = Math.min(Math.max(3.5, distToOrigin * 0.68), 9.0 + rng() * 8.0);
+                    spawnX = spawnHit.x + spawnHit.normalX * rollDist;
+                    spawnY = spawnHit.y + spawnHit.normalY * rollDist;
+                    allowUnderToken = true;
+                    const dot = vx * spawnHit.normalX + vy * spawnHit.normalY;
+                    if (dot < 0) {
+                        vx = (vx - 2 * dot * spawnHit.normalX) * 0.48;
+                        vy = (vy - 2 * dot * spawnHit.normalY) * 0.48;
+                    }
+                }
+            }
+
             const color = pickPaletteTone(palette, rng);
 
             particles.push({
                 phase: "air",
                 isShrapnel: true,
+                allowUnderToken,
+                walls,
                 shapeKind,
                 bounces: 0,
                 maxBounces: isGrit ? 0 : 1,
@@ -465,8 +1012,8 @@ export function createSplatterBurstParticles(opts, maxCount = 150, rng = Math.ra
                 poly: createShrapnelPolygon(shardRadius, palette.dryKind, shapeKind, rng),
                 x: spawnX,
                 y: spawnY,
-                vx: Math.cos(dir) * speed,
-                vy: Math.sin(dir) * speed,
+                vx,
+                vy,
                 z: 5 + rng() * 6,
                 vz: zVel,
                 life: -Math.floor(rng() * 3),
@@ -487,7 +1034,7 @@ export function createSplatterBurstParticles(opts, maxCount = 150, rng = Math.ra
     }
 
     // FLUID CREATURES (Two-stage airborne circle -> landed ground smear)
-    const baseCounts = { slashing: 22, piercing: 16, bludgeoning: 26 };
+    const baseCounts = { slashing: 22, piercing: 9, bludgeoning: 26 };
     const totalIntensity = weightCfg.mult * sizeScale * scaleCfg.dropletMult;
     const rawCount = weightCfg.isGraze
         ? Math.max(2, Math.round((2 + Math.floor(rng() * 3)) * scaleCfg.dropletMult))
@@ -496,7 +1043,7 @@ export function createSplatterBurstParticles(opts, maxCount = 150, rng = Math.ra
     if (count <= 0) return [];
 
     const strikeYawShift = weapon === "piercing"
-        ? (rng() - 0.5) * 0.32
+        ? (rng() - 0.5) * 0.22
         : (rng() - 0.5) * 0.22;
 
     const particles = [];
@@ -513,12 +1060,12 @@ export function createSplatterBurstParticles(opts, maxCount = 150, rng = Math.ra
             delay = Math.floor(rng() * (weightCfg.isGraze ? 2 : 5));
             smearFactor = weightCfg.isGraze ? 0.75 : 0.95;
         } else if (weapon === "piercing") {
-            dir = angle + strikeYawShift + (rng() - 0.5) * 0.28;
+            dir = angle + strikeYawShift + (rng() - 0.5) * 0.22;
             speed = (1.6 + Math.pow(rng(), 0.8) * 2.9) * weightCfg.speedMult * scaleCfg.velocityMult;
             zVel = (weightCfg.isGraze ? 0.85 : 1.15) + rng() * 1.35;
             dropSize = (1.05 + rng() * 1.75) * Math.pow(Math.max(0.35, weightCfg.mult), 0.30);
             delay = Math.floor(rng() * (weightCfg.isGraze ? 2 : 5));
-            smearFactor = weightCfg.isGraze ? 0.78 : 1.05;
+            smearFactor = weightCfg.isGraze ? 0.90 : 1.35;
         } else {
             dir = angle + strikeYawShift + (rng() - 0.5) * (weightCfg.isGraze ? Math.PI * 0.55 : Math.PI * 1.45);
             speed = (1.0 + rng() * 1.9) * weightCfg.speedMult * scaleCfg.velocityMult;
@@ -528,19 +1075,63 @@ export function createSplatterBurstParticles(opts, maxCount = 150, rng = Math.ra
             smearFactor = weightCfg.isGraze ? 0.60 : 0.72;
         }
 
-        const spawnAngle = dir + (rng() - 0.5) * (weightCfg.isGraze ? 0.22 : 0.42);
-        const rimOffset = tokenRadius * (weightCfg.isGraze ? (1.02 + rng() * 0.14) : (0.98 + rng() * 0.24));
-        const spawnX = x + Math.cos(spawnAngle) * rimOffset;
-        const spawnY = y + Math.sin(spawnAngle) * rimOffset;
+        let allowUnderToken = !weightCfg.isGraze && (i % 4 === 1 || rng() < 0.18);
+        const spawnAngle = dir + (rng() - 0.5) * (weightCfg.isGraze ? 0.22 : (allowUnderToken ? 0.85 : 0.42));
+        const rimOffset = allowUnderToken
+            ? tokenRadius * (0.14 + rng() * 0.66)
+            : tokenRadius * (weightCfg.isGraze ? (0.94 + rng() * 0.18) : (0.84 + rng() * 0.28));
+        const effectiveSpeed = allowUnderToken ? speed * (0.28 + rng() * 0.36) : speed;
+        let spawnX = x + Math.cos(spawnAngle) * rimOffset;
+        let spawnY = y + Math.sin(spawnAngle) * rimOffset;
+        let vx = Math.cos(dir) * effectiveSpeed;
+        let vy = Math.sin(dir) * effectiveSpeed;
+        let wallHitAngle = null;
+
+        if (walls.length > 0) {
+            const spawnHit = raycastWallSegments(x, y, spawnX, spawnY, walls);
+            if (spawnHit) {
+                const distToOrigin = Math.hypot(spawnHit.x - x, spawnHit.y - y);
+                const maxSafeOut = Math.max(5.0, distToOrigin * 0.68);
+                const rollDist = Math.min(maxSafeOut, 14.5 + rng() * 10.0);
+                const tangDot = vx * spawnHit.tangentX + vy * spawnHit.tangentY;
+                const sideSign = Math.abs(tangDot) > 0.2 ? Math.sign(tangDot) : (rng() < 0.5 ? -1 : 1);
+                const latSpread = sideSign * (2.0 + rng() * 14.0);
+                const anchorX = spawnHit.x + spawnHit.normalX * Math.min(maxSafeOut, 14.0);
+                const anchorY = spawnHit.y + spawnHit.normalY * Math.min(maxSafeOut, 14.0);
+                const clampedSpawn = constrainPointAgainstWalls(
+                    anchorX,
+                    anchorY,
+                    spawnHit.x + spawnHit.normalX * rollDist + spawnHit.tangentX * latSpread,
+                    spawnHit.y + spawnHit.normalY * rollDist + spawnHit.tangentY * latSpread,
+                    8.5,
+                    walls
+                );
+                spawnX = clampedSpawn.x;
+                spawnY = clampedSpawn.y;
+                allowUnderToken = true;
+                const dirX = spawnHit.tangentX * sideSign * 0.74 + spawnHit.normalX * 0.26;
+                const dirY = spawnHit.tangentY * sideSign * 0.74 + spawnHit.normalY * 0.26;
+                wallHitAngle = Math.atan2(dirY, dirX);
+                const rollSpeed = effectiveSpeed * 0.42;
+                vx = Math.cos(wallHitAngle) * rollSpeed;
+                vy = Math.sin(wallHitAngle) * rollSpeed;
+                dropSize *= 1.35;
+                smearFactor = 1.10;
+            }
+        }
+
         const color = typeof tint === "number" && !explicitPalette ? tint : pickPaletteTone(palette, rng);
 
         particles.push({
             phase: "air",
             isShrapnel: false,
+            allowUnderToken,
+            walls,
+            wallHitAngle,
             x: spawnX,
             y: spawnY,
-            vx: Math.cos(dir) * speed,
-            vy: Math.sin(dir) * speed,
+            vx,
+            vy,
             z: (weightCfg.isGraze ? 5 : 7) + rng() * 6,
             vz: zVel,
             life: -delay,
@@ -566,7 +1157,8 @@ export function createSplatterBurstParticles(opts, maxCount = 150, rng = Math.ra
 
 /**
  * Advance a single particle by one frame (2-stage air -> ground smear for fluid,
- * or 1-bounce rigid fragment for shrapnel).
+ * or 1-bounce rigid fragment for shrapnel). Respects physical wall segments by pooling
+ * and rolling blood back away from the wall edge so it stays visible outside wall shadows.
  * @param {Object} p
  * @param {() => number} [rng=Math.random]
  * @returns {boolean} True when the particle is ready to be permanently baked into the scene RenderTexture
@@ -577,11 +1169,30 @@ export function stepParticle(p, rng = Math.random) {
 
     // Legacy v1 particle compatibility (when z is undefined)
     if (typeof p.z !== "number") {
+        const prevX = p.x;
+        const prevY = p.y;
         p.vx *= 0.97;
         p.vy *= 0.97;
         p.vy += 0.12;
         p.x += p.vx;
         p.y += p.vy;
+        if (p.walls?.length) {
+            const hit = raycastWallSegments(prevX, prevY, p.x, p.y, p.walls);
+            if (hit) {
+                const rollDist = 14.5 + rng() * 10.0;
+                const sideSign = rng() < 0.5 ? -1 : 1;
+                p.x = hit.x + hit.normalX * rollDist + hit.tangentX * sideSign * (3.0 + rng() * 12.0);
+                p.y = hit.y + hit.normalY * rollDist + hit.tangentY * sideSign * (3.0 + rng() * 12.0);
+                p.allowUnderToken = true;
+                p.touchdownX = p.x;
+                p.touchdownY = p.y;
+                const dirX = hit.tangentX * sideSign * 0.74 + hit.normalX * 0.26;
+                const dirY = hit.tangentY * sideSign * 0.74 + hit.normalY * 0.26;
+                p.moveAngle = Math.atan2(dirY, dirX);
+                p.fullSmear = p.size * 2.6;
+                return true;
+            }
+        }
         if (p.life >= p.maxLife) {
             enforceTokenBoundary(p, rng);
             p.touchdownX = p.x;
@@ -594,6 +1205,8 @@ export function stepParticle(p, rng = Math.random) {
     }
 
     if (p.phase === "air") {
+        const prevX = p.x;
+        const prevY = p.y;
         p.vx *= p.isShrapnel ? 0.94 : 0.93;
         p.vy *= p.isShrapnel ? 0.94 : 0.93;
         p.vz -= p.isShrapnel ? 0.48 : 0.40;
@@ -601,6 +1214,52 @@ export function stepParticle(p, rng = Math.random) {
         p.y += p.vy;
         p.z += p.vz;
         if (p.isShrapnel) p.rot += p.vRot;
+
+        if (p.walls?.length) {
+            const wallHit = raycastWallSegments(prevX, prevY, p.x, p.y, p.walls);
+            if (wallHit) {
+                p.allowUnderToken = true;
+                const refX = typeof p.originCx === "number" ? p.originCx : prevX;
+                const refY = typeof p.originCy === "number" ? p.originCy : prevY;
+                const distToOrigin = Math.hypot(wallHit.x - refX, wallHit.y - refY);
+                const maxSafeOut = Math.max(5.0, distToOrigin * 0.68);
+
+                if (p.isShrapnel) {
+                    const bounceInset = Math.min(maxSafeOut, 12.0 + rng() * 8.0);
+                    p.x = wallHit.x + wallHit.normalX * bounceInset;
+                    p.y = wallHit.y + wallHit.normalY * bounceInset;
+                    const dot = p.vx * wallHit.normalX + p.vy * wallHit.normalY;
+                    if (dot < 0) {
+                        p.vx = (p.vx - 2 * dot * wallHit.normalX) * 0.48;
+                        p.vy = (p.vy - 2 * dot * wallHit.normalY) * 0.48;
+                    }
+                    p.vRot = -p.vRot * 0.7;
+                } else {
+                    const rollDist = Math.min(maxSafeOut, 14.5 + rng() * 10.5);
+                    const tangDot = p.vx * wallHit.tangentX + p.vy * wallHit.tangentY;
+                    const sideSign = Math.abs(tangDot) > 0.2 ? Math.sign(tangDot) : (rng() < 0.5 ? -1 : 1);
+                    const latSpread = sideSign * (2.5 + rng() * 14.0);
+                    const anchorX = wallHit.x + wallHit.normalX * Math.min(maxSafeOut, 14.0);
+                    const anchorY = wallHit.y + wallHit.normalY * Math.min(maxSafeOut, 14.0);
+                    const clampedHit = constrainPointAgainstWalls(
+                        anchorX,
+                        anchorY,
+                        wallHit.x + wallHit.normalX * rollDist + wallHit.tangentX * latSpread,
+                        wallHit.y + wallHit.normalY * rollDist + wallHit.tangentY * latSpread,
+                        8.5,
+                        p.walls
+                    );
+                    p.x = clampedHit.x;
+                    p.y = clampedHit.y;
+                    p.size *= 1.35;
+                    p.smearFactor = 1.12;
+                    const dirX = wallHit.tangentX * sideSign * 0.74 + wallHit.normalX * 0.26;
+                    const dirY = wallHit.tangentY * sideSign * 0.74 + wallHit.normalY * 0.26;
+                    p.wallHitAngle = Math.atan2(dirY, dirX);
+                    p.z = 0;
+                }
+            }
+        }
 
         if (p.z <= 0 || p.life >= p.maxLife) {
             enforceTokenBoundary(p, rng);
@@ -621,8 +1280,28 @@ export function stepParticle(p, rng = Math.random) {
             }
 
             const speed = Math.hypot(p.vx, p.vy);
-            const moveAngle = Math.atan2(p.vy, p.vx);
-            const fullSmear = p.size * (2.0 + speed * 0.72) * (p.smearFactor || 1.0) * (p.smearLenMult || 1.0);
+            let moveAngle = typeof p.wallHitAngle === "number"
+                ? p.wallHitAngle
+                : Math.atan2(p.vy, p.vx);
+            let fullSmear = p.size * (2.0 + speed * 0.72) * (p.smearFactor || 1.0) * (p.smearLenMult || 1.0);
+
+            if (p.walls?.length && fullSmear > 0) {
+                const smearEndX = p.x + Math.cos(moveAngle) * fullSmear;
+                const smearEndY = p.y + Math.sin(moveAngle) * fullSmear;
+                const smearHit = raycastWallSegments(p.x, p.y, smearEndX, smearEndY, p.walls);
+                if (smearHit) {
+                    const sideSign = rng() < 0.5 ? -1 : 1;
+                    const dirX = smearHit.tangentX * sideSign * 0.72 + smearHit.normalX * 0.28;
+                    const dirY = smearHit.tangentY * sideSign * 0.72 + smearHit.normalY * 0.28;
+                    moveAngle = Math.atan2(dirY, dirX);
+                    const rollEndX = p.x + Math.cos(moveAngle) * fullSmear;
+                    const rollEndY = p.y + Math.sin(moveAngle) * fullSmear;
+                    const cornerHit = raycastWallSegments(p.x, p.y, rollEndX, rollEndY, p.walls);
+                    if (cornerHit) {
+                        fullSmear *= Math.max(0, cornerHit.t * 0.85);
+                    }
+                }
+            }
 
             p.touchdownX = p.x;
             p.touchdownY = p.y;
@@ -665,24 +1344,54 @@ export function fastForwardParticle(p, rng = Math.random) {
 
 /**
  * Push a landed particle outside its origin token footprint along its radial vector
- * so decals appear cleanly around the token without forming a flat vertical wall.
+ * so decals appear cleanly around the token without forming a flat vertical wall,
+ * while letting `allowUnderToken` particles rest beneath the token footprint and
+ * rolling any wall-impacted particles back away from the wall shadow.
  * @param {Object} p
  * @param {() => number} [rng=Math.random]
  */
 export function enforceTokenBoundary(p, rng = Math.random) {
-    const dx = p.x - p.originCx;
-    const dy = p.y - p.originCy;
-    const distFromCenter = Math.hypot(dx, dy);
-    const clearance = p.tokenRadius * (0.98 + rng() * 0.42);
+    if (!p.allowUnderToken) {
+        const dx = p.x - p.originCx;
+        const dy = p.y - p.originCy;
+        const distFromCenter = Math.hypot(dx, dy);
+        const clearance = p.tokenRadius * (0.84 + rng() * 0.46);
 
-    if (distFromCenter >= clearance) return;
+        if (distFromCenter < clearance) {
+            const radialAngle = distFromCenter > 0.1
+                ? Math.atan2(dy, dx)
+                : (Math.hypot(p.vx, p.vy) > 0.1 ? Math.atan2(p.vy, p.vx) : rng() * Math.PI * 2);
 
-    const radialAngle = distFromCenter > 0.1
-        ? Math.atan2(dy, dx)
-        : (Math.hypot(p.vx, p.vy) > 0.1 ? Math.atan2(p.vy, p.vx) : rng() * Math.PI * 2);
+            p.x = p.originCx + Math.cos(radialAngle) * clearance;
+            p.y = p.originCy + Math.sin(radialAngle) * clearance;
+        }
+    }
 
-    p.x = p.originCx + Math.cos(radialAngle) * clearance;
-    p.y = p.originCy + Math.sin(radialAngle) * clearance;
+    if (p.walls?.length && typeof p.originCx === "number" && typeof p.originCy === "number") {
+        const hit = raycastWallSegments(p.originCx, p.originCy, p.x, p.y, p.walls);
+        if (hit) {
+            const distToOrigin = Math.hypot(hit.x - p.originCx, hit.y - p.originCy);
+            const maxSafeOut = Math.max(5.0, distToOrigin * 0.68);
+            const rollDist = Math.min(maxSafeOut, 14.5 + rng() * 10.0);
+            const sideSign = rng() < 0.5 ? -1 : 1;
+            const latSpread = sideSign * (2.5 + rng() * 13.0);
+            const anchorX = hit.x + hit.normalX * Math.min(maxSafeOut, 14.0);
+            const anchorY = hit.y + hit.normalY * Math.min(maxSafeOut, 14.0);
+            const clampedHit = constrainPointAgainstWalls(
+                anchorX,
+                anchorY,
+                hit.x + hit.normalX * rollDist + hit.tangentX * latSpread,
+                hit.y + hit.normalY * rollDist + hit.tangentY * latSpread,
+                8.5,
+                p.walls
+            );
+            p.x = clampedHit.x;
+            p.y = clampedHit.y;
+            const dirX = hit.tangentX * sideSign * 0.74 + hit.normalX * 0.26;
+            const dirY = hit.tangentY * sideSign * 0.74 + hit.normalY * 0.26;
+            p.wallHitAngle = Math.atan2(dirY, dirX);
+        }
+    }
 }
 
 // ---- Wounded Movement Trail Generators ----------------------------------------
@@ -738,6 +1447,24 @@ export function generateTrailSegmentSpecs(opts, rng = Math.random) {
         return { growingSlices, immediateSmears, immediateShards, immediatePuddles };
     }
 
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (let i = 0; i < points.length; i++) {
+        if (points[i].x < minX) minX = points[i].x;
+        if (points[i].y < minY) minY = points[i].y;
+        if (points[i].x > maxX) maxX = points[i].x;
+        if (points[i].y > maxY) maxY = points[i].y;
+    }
+    const pad = tokenRadius + 120;
+    const walls = opts.walls ?? collectBlockingWallSegments({
+        minX: minX - pad,
+        minY: minY - pad,
+        maxX: maxX + pad,
+        maxY: maxY + pad
+    });
+
     const isNearDeath = trailState === "neardeath";
     const isDry = palette.material === "dry";
 
@@ -780,8 +1507,11 @@ export function generateTrailSegmentSpecs(opts, rng = Math.random) {
 
             const latOffset = sampleFootprintLateralOffset(tokenRadius, rng);
             const backOffset = tokenRadius * (0.04 + rng() * 0.52);
-            const dropX = currX - Math.cos(moveAngle) * backOffset + Math.cos(perp) * latOffset;
-            const dropY = currY - Math.sin(moveAngle) * backOffset + Math.sin(perp) * latOffset;
+            const rawDropX = currX - Math.cos(moveAngle) * backOffset + Math.cos(perp) * latOffset;
+            const rawDropY = currY - Math.sin(moveAngle) * backOffset + Math.sin(perp) * latOffset;
+            const clampedDrop = constrainPointAgainstWalls(currX, currY, rawDropX, rawDropY, 9.0, walls);
+            const dropX = clampedDrop.x;
+            const dropY = clampedDrop.y;
 
             if (isDry) {
                 const chipR = isNearDeath ? (1.2 + rng() * 1.7) : (0.9 + rng() * 1.1);
@@ -798,12 +1528,13 @@ export function generateTrailSegmentSpecs(opts, rng = Math.random) {
                 });
 
                 if (isNearDeath && rng() < 0.65) {
-                    const gx = dropX + (rng() - 0.5) * 16;
-                    const gy = dropY + (rng() - 0.5) * 16;
+                    const rawGx = dropX + (rng() - 0.5) * 16;
+                    const rawGy = dropY + (rng() - 0.5) * 16;
+                    const clampedG = constrainPointAgainstWalls(currX, currY, rawGx, rawGy, 8.5, walls);
                     const gr = 0.7 + rng() * 0.85;
                     immediateShards.push({
-                        x: gx,
-                        y: gy,
+                        x: clampedG.x,
+                        y: clampedG.y,
                         radius: gr,
                         rot: rng() * Math.PI * 2,
                         poly: createShrapnelPolygon(gr, palette.dryKind, "grit", rng),
@@ -867,6 +1598,8 @@ export function generateTrailSegmentSpecs(opts, rng = Math.random) {
 
                     growingSlices.push(buildGrowingSliceSpec({
                         sx, sy, cx: c1x, cy: c1y, ex: e1x, ey: e1y,
+                        originX: currX, originY: currY,
+                        walls,
                         maxHalfWidth,
                         palette,
                         mistSide: curveSign,
@@ -878,6 +1611,8 @@ export function generateTrailSegmentSpecs(opts, rng = Math.random) {
                     }, rng));
                     growingSlices.push(buildGrowingSliceSpec({
                         sx: s2x, sy: s2y, cx: c2x, cy: c2y, ex: e2x, ey: e2y,
+                        originX: currX, originY: currY,
+                        walls,
                         maxHalfWidth: maxHalfWidth * 0.72,
                         palette,
                         mistSide: -curveSign,
@@ -890,6 +1625,8 @@ export function generateTrailSegmentSpecs(opts, rng = Math.random) {
                 } else {
                     growingSlices.push(buildGrowingSliceSpec({
                         sx, sy, cx, cy, ex, ey,
+                        originX: currX, originY: currY,
+                        walls,
                         maxHalfWidth,
                         palette,
                         mistSide: curveSign,
@@ -915,6 +1652,8 @@ export function generateTrailSegmentSpecs(opts, rng = Math.random) {
 
                         growingSlices.push(buildGrowingSliceSpec({
                             sx: fsx, sy: fsy, cx: fcx, cy: fcy, ex: fex, ey: fey,
+                            originX: currX, originY: currY,
+                            walls,
                             maxHalfWidth: maxHalfWidth * (0.32 + rng() * 0.30),
                             palette,
                             mistSide: filSign,
@@ -944,7 +1683,7 @@ export function generateTrailSegmentSpecs(opts, rng = Math.random) {
                 smearDist = headR * (2.2 + rng() * (isNearDeath ? 2.8 : 1.8)) * scaleCfg.smearLenMult;
             }
 
-            const smearAngle = moveAngle + (rng() - 0.5) * 1.35;
+            const smearAngle = clampedDrop.hit ? clampedDrop.hit.normalAngle : (moveAngle + (rng() - 0.5) * 1.35);
             if (isNearDeath && smearDist > headR * 1.2) {
                 immediateSmears.push({
                     x: dropX,
@@ -971,9 +1710,15 @@ export function generateTrailSegmentSpecs(opts, rng = Math.random) {
             if (smearDist === 0 && headR > 1.6 && rng() < 0.55) {
                 const lobeA = rng() * Math.PI * 2;
                 const lobeD = headR * (0.45 + rng() * 0.45);
+                const clampedLobe = constrainPointAgainstWalls(
+                    currX, currY,
+                    dropX + Math.cos(lobeA) * lobeD,
+                    dropY + Math.sin(lobeA) * lobeD,
+                    8.5, walls
+                );
                 immediateSmears.push({
-                    x: dropX + Math.cos(lobeA) * lobeD,
-                    y: dropY + Math.sin(lobeA) * lobeD,
+                    x: clampedLobe.x,
+                    y: clampedLobe.y,
                     headR: headR * (0.55 + rng() * 0.30),
                     smearDist: 0,
                     angle: lobeA,
@@ -988,14 +1733,15 @@ export function generateTrailSegmentSpecs(opts, rng = Math.random) {
                 : (rng() < 0.45 ? 1 : 0);
 
             for (let d = 0; d < extraDrops; d++) {
-                const sx = currX - Math.cos(moveAngle) * (tokenRadius * rng() * 0.55) + Math.cos(perp) * sampleFootprintLateralOffset(tokenRadius, rng);
-                const sy = currY - Math.sin(moveAngle) * (tokenRadius * rng() * 0.55) + Math.sin(perp) * sampleFootprintLateralOffset(tokenRadius, rng);
+                const rawSx = currX - Math.cos(moveAngle) * (tokenRadius * rng() * 0.55) + Math.cos(perp) * sampleFootprintLateralOffset(tokenRadius, rng);
+                const rawSy = currY - Math.sin(moveAngle) * (tokenRadius * rng() * 0.55) + Math.sin(perp) * sampleFootprintLateralOffset(tokenRadius, rng);
+                const clampedS = constrainPointAgainstWalls(currX, currY, rawSx, rawSy, 8.5, walls);
                 const sr = 0.65 + rng() * (isNearDeath ? 1.65 : 1.1);
                 const sTail = rng() < 0.28 ? sr * (1.0 + rng() * 1.8) * scaleCfg.smearLenMult : 0;
-                const sAngle = moveAngle + (rng() - 0.5) * 1.5;
+                const sAngle = clampedS.hit ? clampedS.hit.normalAngle : (moveAngle + (rng() - 0.5) * 1.5);
                 immediateSmears.push({
-                    x: sx,
-                    y: sy,
+                    x: clampedS.x,
+                    y: clampedS.y,
                     headR: sr,
                     smearDist: sTail,
                     angle: sAngle,
@@ -1009,17 +1755,27 @@ export function generateTrailSegmentSpecs(opts, rng = Math.random) {
         accumDist += rem;
     }
 
+    for (const slice of growingSlices) {
+        if (Array.isArray(slice.wallPool)) {
+            immediatePuddles.push(...slice.wallPool);
+        } else if (slice.wallPool) {
+            immediatePuddles.push(slice.wallPool);
+        }
+    }
+
     if (includeRestPool && isNearDeath && !isDry && points.length >= 2) {
         const endPt = points[points.length - 1];
         const perp = lastMoveAngle + Math.PI / 2;
         const latJitter = (rng() - 0.5) * tokenRadius * 0.35;
-        const poolX = endPt.x - Math.cos(lastMoveAngle) * (tokenRadius * (0.45 + rng() * 0.25)) + Math.cos(perp) * latJitter;
-        const poolY = endPt.y - Math.sin(lastMoveAngle) * (tokenRadius * (0.45 + rng() * 0.25)) + Math.sin(perp) * latJitter;
+        const rawPoolX = endPt.x - Math.cos(lastMoveAngle) * (tokenRadius * (0.45 + rng() * 0.25)) + Math.cos(perp) * latJitter;
+        const rawPoolY = endPt.y - Math.sin(lastMoveAngle) * (tokenRadius * (0.45 + rng() * 0.25)) + Math.sin(perp) * latJitter;
+        const pr = 3.2 + rng() * 2.0;
+        const clampedPool = constrainPointAgainstWalls(endPt.x, endPt.y, rawPoolX, rawPoolY, pr * 0.75 + 9.0, walls);
         immediatePuddles.push({
-            x: poolX,
-            y: poolY,
-            r: 3.2 + rng() * 2.0,
-            angle: lastMoveAngle + Math.PI,
+            x: clampedPool.x,
+            y: clampedPool.y,
+            r: pr,
+            angle: clampedPool.hit ? clampedPool.hit.normalAngle : (lastMoveAngle + Math.PI),
             palette
         });
     }
