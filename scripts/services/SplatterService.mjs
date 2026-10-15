@@ -519,12 +519,15 @@ export function getActiveParticleCount() {
 
 // ---- Internal Ticker & Single-Draw-Call Baking --------------------------------
 
+let _lastTickTime = 0;
+
 function _now() {
     return typeof performance !== "undefined" ? performance.now() : Date.now();
 }
 
 function _bindTicker() {
     if (_tickerBound || !canvas?.app?.ticker) return;
+    _lastTickTime = _now();
     canvas.app.ticker.add(_tick);
     _tickerBound = true;
 }
@@ -533,6 +536,7 @@ function _unbindTicker() {
     if (!_tickerBound) return;
     canvas?.app?.ticker?.remove(_tick);
     _tickerBound = false;
+    _lastTickTime = 0;
 }
 
 function _tick() {
@@ -543,15 +547,21 @@ function _tick() {
     }
 
     const now = _now();
+    const elapsedMs = _lastTickTime > 0 ? (now - _lastTickTime) : 0;
+    _lastTickTime = now;
+    // In synchronous test loops (elapsedMs < 1.5), advance 1.0 frame per tick;
+    // in live browser frames (60Hz/120Hz/144Hz), scale to a 60fps (16.67ms) baseline.
+    const dtScale = elapsedMs >= 1.5 ? Math.min(2.0, Math.max(0.20, elapsedMs / 16.67)) : 1.0;
+
     const landedParticles = [];
     const finishedSlices = [];
 
     for (let i = _activeSlices.length - 1; i >= 0; i--) {
         const s = _activeSlices[i];
-        s.frame = (s.frame ?? 0) + 1;
+        s.frame = (s.frame ?? 0) + dtScale;
         const timeProgress = (now - s.startTime) / s.durationMs;
-        const frameProgress = s.frame / (s.maxFrames || 6);
-        const progress = Math.max(timeProgress, frameProgress);
+        const frameProgress = s.frame / (s.maxFrames || 12);
+        const progress = elapsedMs >= 1.5 ? timeProgress : Math.max(timeProgress, frameProgress);
         s.currentProgress = progress;
 
         if (progress >= 1.0) {
@@ -562,7 +572,7 @@ function _tick() {
 
     for (let i = _activeParticles.length - 1; i >= 0; i--) {
         const p = _activeParticles[i];
-        if (stepParticle(p)) {
+        if (stepParticle(p, Math.random, dtScale)) {
             landedParticles.push(p);
             _activeParticles.splice(i, 1);
         }
@@ -573,7 +583,7 @@ function _tick() {
     }
 
     if (_activeTokenDrips.length > 0) {
-        _stepTokenDrips(now);
+        _stepTokenDrips(now, dtScale, elapsedMs);
     }
 
     _renderFlightLayer();
@@ -584,7 +594,7 @@ function _tick() {
     }
 }
 
-function _stepTokenDrips(now) {
+function _stepTokenDrips(now, dtScale = 1.0, elapsedMs = 0) {
     const renderer = canvas?.app?.renderer;
     const finishedByToken = new Map();
     const activeByToken = new Map();
@@ -597,10 +607,10 @@ function _stepTokenDrips(now) {
             continue;
         }
 
-        d.frame = (d.frame ?? 0) + 1;
+        d.frame = (d.frame ?? 0) + dtScale;
         const timeProgress = (now - d.startTime) / d.durationMs;
         const frameProgress = d.frame / (d.maxFrames || 45);
-        const progress = Math.max(timeProgress, frameProgress);
+        const progress = elapsedMs >= 1.5 ? timeProgress : Math.max(timeProgress, frameProgress);
         d.currentProgress = progress;
 
         if (progress >= 1.0) {
@@ -664,49 +674,159 @@ function _renderFlightLayer() {
     ensureGraphicsCompat(_flightLayer);
     _flightLayer.clear();
 
-    // 1. Render in-progress 0.10s growing floor slices / exit jets / trail smears
+    // 1. Render growing floor slices, exit jets, or animated impact puddles & smears
     for (const s of _activeSlices) {
-        if ((s.currentProgress ?? 0) <= 0) continue;
-        drawGrowingSliceGfx(_flightLayer, s, Math.min(1, s.currentProgress), 0, 0);
+        const prog = s.currentProgress ?? 0;
+        if (prog <= 0) continue;
+        const clampedP = Math.min(1, prog);
+
+        if (s.animKind === "puddle") {
+            const ox = s.originX ?? s.x;
+            const oy = s.originY ?? s.y;
+            if (clampedP < 0.50) {
+                const tf = clampedP / 0.50;
+                const gx = ox + (s.x - ox) * tf;
+                const gy = oy + (s.y - oy) * tf;
+                const arcZ = Math.sin(tf * Math.PI) * Math.min(28, 10 + s.r * 2.1);
+                const globR = Math.max(1.8, s.r * (0.42 + 0.16 * Math.sin(tf * Math.PI)));
+                _flightLayer.beginFill(0x000000, 0.24);
+                _flightLayer.drawCircle(gx, gy, globR * 0.72);
+                _flightLayer.endFill();
+                _flightLayer.beginFill(s.palette?.primary ?? 0x7A0912, 0.95);
+                _flightLayer.drawCircle(gx, gy - arcZ * 0.85, globR);
+                _flightLayer.endFill();
+                if (s.palette?.bright) {
+                    _flightLayer.beginFill(s.palette.bright, 0.82);
+                    _flightLayer.drawCircle(gx, gy - arcZ * 0.85 - globR * 0.15, globR * 0.50);
+                    _flightLayer.endFill();
+                }
+            } else {
+                const ts = (clampedP - 0.50) / 0.50;
+                const ease = 1 - Math.pow(1 - ts, 2.2);
+                drawBluntCraterPuddleGfx(
+                    _flightLayer,
+                    s.x,
+                    s.y,
+                    s.r * (0.30 + 0.70 * ease),
+                    s.angle,
+                    s.palette,
+                    createSeededRng(s.seed || 101)
+                );
+            }
+            continue;
+        }
+
+        if (s.animKind === "smear") {
+            const ox = s.originX ?? s.x;
+            const oy = s.originY ?? s.y;
+            if (clampedP < 0.50) {
+                const tf = clampedP / 0.50;
+                const gx = ox + (s.x - ox) * tf;
+                const gy = oy + (s.y - oy) * tf;
+                const arcZ = Math.sin(tf * Math.PI) * 14;
+                const dropR = Math.max(1.3, s.headR * 1.15);
+                _flightLayer.beginFill(0x000000, 0.22);
+                _flightLayer.drawCircle(gx, gy, dropR * 0.70);
+                _flightLayer.endFill();
+                _flightLayer.beginFill(s.color ?? 0x7A0912, s.alpha ?? 0.92);
+                _flightLayer.drawCircle(gx, gy - arcZ * 0.85, dropR);
+                _flightLayer.endFill();
+            } else {
+                const ts = (clampedP - 0.50) / 0.50;
+                const ease = 1 - Math.pow(1 - ts, 2.0);
+                drawGroundSmearGfx(
+                    _flightLayer,
+                    s.x,
+                    s.y,
+                    s.headR,
+                    (s.smearDist || 0) * ease,
+                    s.angle,
+                    s.color,
+                    s.alpha ?? 0.92,
+                    false
+                );
+            }
+            continue;
+        }
+
+        drawGrowingSliceGfx(_flightLayer, s, clampedP, 0, 0);
     }
 
-    // 2. Render airborne circles, active ground-skid smears, or tumbling shrapnel shards
+    // 2. Render airborne droplets (with vertical arc & velocity teardrop tail), ground-skid smears, or shrapnel
     for (const p of _activeParticles) {
         if (p.life < 0) continue;
 
         if (p.phase === "smearing") {
-            const progress = p.smearStep / Math.max(1, p.smearMaxSteps);
+            const progress = Math.min(1, p.smearStep / Math.max(1, p.smearMaxSteps));
             const easeOut = 1 - Math.pow(1 - progress, 2);
             const currDist = p.fullSmear * easeOut;
             drawGroundSmearGfx(_flightLayer, p.touchdownX, p.touchdownY, p.size, currDist, p.moveAngle, p.color ?? p.tint, p.alpha ?? 0.9, false);
 
             const tipX = p.touchdownX + Math.cos(p.moveAngle) * currDist;
             const tipY = p.touchdownY + Math.sin(p.moveAngle) * currDist;
-            const tipR = Math.max(0.35, p.size * (1 - progress * 0.85));
-            _flightLayer.beginFill(p.palette?.bright ?? p.color ?? p.tint, 0.88);
+            const tipR = Math.max(0.45, p.size * (1.05 - progress * 0.78));
+            _flightLayer.beginFill(p.palette?.bright ?? p.color ?? p.tint, 0.90);
             _flightLayer.drawCircle(tipX, tipY, tipR);
             _flightLayer.endFill();
             continue;
         }
 
-        const zScale = typeof p.z === "number" ? (1 + Math.max(0, p.z) * 0.025) : 1;
-        const r = Math.max(0.7, p.size * zScale);
+        const z = typeof p.z === "number" ? Math.max(0, p.z) : 0;
+        const zScale = 1 + z * 0.038;
+        const r = Math.max(1.35, p.size * 1.28 * zScale);
+        const airY = p.y - z * 0.85;
 
         if (p.isShrapnel) {
-            drawShrapnelShardGfx(_flightLayer, p.x, p.y, r, p.rot || 0, p.poly, p.color ?? p.tint, p.palette, p.alpha ?? 0.96, true);
+            if (z > 0.8) {
+                _flightLayer.beginFill(0x000000, 0.26);
+                _flightLayer.drawCircle(p.x, p.y, Math.max(0.8, p.size * 0.78));
+                _flightLayer.endFill();
+            }
+            drawShrapnelShardGfx(_flightLayer, p.x, airY, r, p.rot || 0, p.poly, p.color ?? p.tint, p.palette, p.alpha ?? 0.96, true);
             continue;
         }
 
-        // Clean circular airborne droplet with subtle ground shadow
-        if (typeof p.z === "number" && p.z > 1) {
-            _flightLayer.beginFill(0x000000, 0.22);
-            _flightLayer.drawCircle(p.x, p.y + Math.min(14, p.z * 0.55), r * 0.72);
+        // Ground shadow directly beneath the airborne droplet at (p.x, p.y)
+        if (z > 0.8) {
+            const shadowAlpha = Math.max(0.10, Math.min(0.32, 0.30 - z * 0.004));
+            _flightLayer.beginFill(0x000000, shadowAlpha);
+            _flightLayer.drawCircle(p.x, p.y, Math.max(0.75, p.size * 0.75));
             _flightLayer.endFill();
         }
 
-        _flightLayer.beginFill(p.color ?? p.tint, p.alpha ?? 0.9);
-        _flightLayer.drawCircle(p.x, p.y, r);
+        // Velocity-aligned airborne teardrop tail so fast flight trajectories read clearly
+        const screenVx = p.vx || 0;
+        const screenVy = (p.vy || 0) - (p.vz || 0) * 0.85;
+        const screenSpeed = Math.hypot(screenVx, screenVy);
+        const dropColor = p.color ?? p.tint;
+        const dropAlpha = p.alpha ?? 0.95;
+
+        if (screenSpeed > 0.35) {
+            const ux = screenVx / screenSpeed;
+            const uy = screenVy / screenSpeed;
+            const nx = -uy;
+            const ny = ux;
+            const tailLen = Math.min(r * 4.4, Math.max(r * 1.7, screenSpeed * 2.4));
+            const tailX = p.x - ux * tailLen;
+            const tailY = airY - uy * tailLen;
+
+            _flightLayer.beginFill(dropColor, dropAlpha * 0.88);
+            _flightLayer.moveTo(p.x + nx * r * 0.88, airY + ny * r * 0.88);
+            _flightLayer.lineTo(tailX, tailY);
+            _flightLayer.lineTo(p.x - nx * r * 0.88, airY - ny * r * 0.88);
+            _flightLayer.closePath();
+            _flightLayer.endFill();
+        }
+
+        _flightLayer.beginFill(dropColor, dropAlpha);
+        _flightLayer.drawCircle(p.x, airY, r);
         _flightLayer.endFill();
+
+        if (p.palette?.bright) {
+            _flightLayer.beginFill(p.palette.bright, 0.85);
+            _flightLayer.drawCircle(p.x, airY - r * 0.15, r * 0.52);
+            _flightLayer.endFill();
+        }
     }
 }
 
@@ -720,7 +840,33 @@ function _stampDecalBatch(particles, slices = []) {
 
     for (const s of slices) {
         if (_stampCount >= MAX_STAMPS_PER_SCENE) break;
-        drawGrowingSliceGfx(gfx, s, 1.0, _rtOrigin.x, _rtOrigin.y);
+        if (s.animKind === "puddle") {
+            drawBluntCraterPuddleGfx(
+                gfx,
+                s.x - _rtOrigin.x,
+                s.y - _rtOrigin.y,
+                s.r,
+                s.angle,
+                s.palette,
+                createSeededRng(s.seed || 101)
+            );
+        } else if (s.animKind === "smear") {
+            drawGroundSmearGfx(
+                gfx,
+                s.x - _rtOrigin.x,
+                s.y - _rtOrigin.y,
+                s.headR,
+                s.smearDist,
+                s.angle,
+                s.color,
+                s.alpha,
+                s.withBeads,
+                null,
+                createSeededRng(s.seed || 202)
+            );
+        } else {
+            drawGrowingSliceGfx(gfx, s, 1.0, _rtOrigin.x, _rtOrigin.y);
+        }
         _stampCount++;
         drawn++;
     }
@@ -905,7 +1051,7 @@ function _initLayers() {
     _flightLayer.name = "ionrift-bloodshed-flight";
     _flightLayer.eventMode = "none";
     _flightLayer.elevation = 0;
-    _flightLayer.sortLayer = 700;
+    _flightLayer.sortLayer = 950;
     _flightLayer.sort = 999999;
     _flightLayer.zIndex = 100;
 
