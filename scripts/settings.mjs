@@ -1,0 +1,111 @@
+/**
+ * Ionrift Bloodshed: Centralized Settings Registration & Live-Preview Bridge.
+ */
+
+import { MODULE_ID, SETTINGS, SPLATTER_INTENSITY } from "./data/constants.mjs";
+import { destroySplatter } from "./services/SplatterService.mjs";
+
+/** @type {Map<string, any>} Temporary overrides while the settings form is open */
+export const liveOverrides = new Map();
+
+/**
+ * Read a module setting with live-preview override support.
+ * @param {string} key  Setting key (without module prefix)
+ * @returns {any}
+ */
+export function getSetting(key) {
+    if (liveOverrides.has(key)) return liveOverrides.get(key);
+    return game.settings.get(MODULE_ID, key);
+}
+
+/**
+ * Register all module settings and the standard Ionrift hygiene footer.
+ */
+export function registerSettings() {
+    game.settings.register(MODULE_ID, SETTINGS.SPLATTER_ENABLED, {
+        name: "Enable Damage Splatter",
+        hint: "Show fluid particle bursts and floor decals when tokens take damage.",
+        scope: "world",
+        config: true,
+        restricted: true,
+        type: Boolean,
+        default: true,
+        onChange: val => { if (!val) destroySplatter(); }
+    });
+
+    game.settings.register(MODULE_ID, SETTINGS.SPLATTER_INTENSITY, {
+        name: "Splatter Intensity",
+        hint: "Controls droplet count and spread distance.",
+        scope: "world",
+        config: true,
+        restricted: true,
+        type: String,
+        default: SPLATTER_INTENSITY.SUBTLE,
+        choices: {
+            [SPLATTER_INTENSITY.SUBTLE]: "Subtle",
+            [SPLATTER_INTENSITY.MODERATE]: "Moderate",
+            [SPLATTER_INTENSITY.DRAMATIC]: "Dramatic"
+        }
+    });
+
+    game.ionrift?.library?.SettingsLayout?.registerFooter?.(MODULE_ID);
+}
+
+/**
+ * Attach live-preview listeners when the Foundry Settings Config dialog renders.
+ * @param {Array<{onSettingsPreview?: Function, onSettingsClose?: Function}>} controllers
+ */
+export function bindSettingsLivePreview(controllers) {
+    Hooks.on("renderSettingsConfig", (app, html) => {
+        const prefix = `${MODULE_ID}.`;
+        const root = _resolveHtmlRoot(html);
+        const form = root?.tagName === "FORM" ? root : root?.querySelector?.("form");
+        if (!form) return;
+
+        const inputs = form.querySelectorAll(`[name^="${prefix}"]`);
+        for (const input of inputs) {
+            const key = input.name.replace(prefix, "");
+            const isRange = input.type === "range";
+            const isCheckbox = input.type === "checkbox";
+            const isNumber = input.type === "number";
+
+            if (isRange || isNumber) {
+                input.addEventListener("input", () => {
+                    liveOverrides.set(key, parseFloat(input.value));
+                    _notifyPreview(controllers, key);
+                });
+            }
+
+            if (isCheckbox) {
+                input.addEventListener("change", () => {
+                    liveOverrides.set(key, input.checked);
+                    _notifyPreview(controllers, key);
+                });
+            }
+        }
+
+        if (typeof app?.close === "function" && !app._ionriftBloodshedWrappedClose) {
+            const origClose = app.close.bind(app);
+            app._ionriftBloodshedWrappedClose = true;
+            app.close = async function (...args) {
+                liveOverrides.clear();
+                for (const ctrl of controllers) {
+                    try { ctrl.onSettingsClose?.(); } catch {}
+                }
+                return origClose(...args);
+            };
+        }
+    });
+}
+
+function _notifyPreview(controllers, key) {
+    for (const ctrl of controllers) {
+        try { ctrl.onSettingsPreview?.(key); } catch {}
+    }
+}
+
+function _resolveHtmlRoot(html) {
+    if (!html) return null;
+    if (typeof HTMLElement !== "undefined" && html instanceof HTMLElement) return html;
+    return html[0] ?? html;
+}
