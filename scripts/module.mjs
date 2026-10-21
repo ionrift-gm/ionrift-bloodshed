@@ -4,8 +4,8 @@
  * Directional blood and fluid splatter for Foundry VTT.
  */
 
-import { MODULE_ID } from "./data/constants.mjs";
-import { registerSettings, bindSettingsLivePreview } from "./settings.mjs";
+import { MODULE_ID, SETTINGS, SPLATTER_INTENSITY } from "./data/constants.mjs";
+import { registerSettings, registerLibraryFooter, bindSettingsLivePreview } from "./settings.mjs";
 import { BloodshedAPI } from "./api.mjs";
 import { SplatterController } from "./controllers/SplatterController.mjs";
 import { getLogger } from "./utils/logger.mjs";
@@ -26,7 +26,25 @@ Hooks.once("init", () => {
     registerSettings();
 });
 
+Hooks.once("setup", () => {
+    registerLibraryFooter();
+});
+
 Hooks.once("ready", () => {
+    registerLibraryFooter();
+    if (game.user?.isGM) {
+        try {
+            const rawScale = game.settings.get(MODULE_ID, SETTINGS.SPLATTER_INTENSITY);
+            const validChoices = new Set([
+                SPLATTER_INTENSITY.GROUNDED,
+                SPLATTER_INTENSITY.VISCERAL,
+                SPLATTER_INTENSITY.CINEMATIC
+            ]);
+            if (typeof rawScale !== "string" || !validChoices.has(rawScale)) {
+                game.settings.set(MODULE_ID, SETTINGS.SPLATTER_INTENSITY, SPLATTER_INTENSITY.VISCERAL);
+            }
+        } catch {}
+    }
     const moduleDoc = game.modules.get(MODULE_ID);
     if (moduleDoc && !moduleDoc.api) moduleDoc.api = BloodshedAPI;
     getLogger().log("Ready");

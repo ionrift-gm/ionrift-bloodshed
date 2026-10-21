@@ -15,6 +15,11 @@ import {
     shouldTokenSplatter
 } from "./services/SplatterService.mjs";
 import {
+    getActorWounds,
+    cleanActorWounds,
+    clearSceneActorsWounds
+} from "./services/ActorWoundService.mjs";
+import {
     shakeToken,
     cancelTokenShake,
     clearAllTokenShakes
@@ -81,6 +86,7 @@ const splatterMethods = {
      */
     clear() {
         clearDecals();
+        clearSceneActorsWounds();
         clearAllTokenShakes();
         if (game.user?.isGM && canvas?.scene?.unsetFlag) {
             try { canvas.scene.unsetFlag(MODULE_ID, FLAGS.SCENE_HISTORY); } catch {}
@@ -92,6 +98,29 @@ const splatterMethods = {
      */
     clearTokenMarks() {
         clearTokenMarks();
+    },
+
+    /**
+     * Get the persisted cross-scene wound mark records for an Actor.
+     *
+     * @param {Actor} actor
+     * @param {Token} [token]
+     * @returns {Array<Object>}
+     */
+    getActorWounds(actor, token) {
+        return getActorWounds(actor, token);
+    },
+
+    /**
+     * Clean an Actor's persistent token wounds partially ("short") or fully ("long").
+     *
+     * @param {Actor} actor
+     * @param {"short"|"long"} [restType="long"]
+     * @param {Object} [options]
+     * @returns {Array<Object>|null}
+     */
+    cleanActorWounds(actor, restType = "long", options = {}) {
+        return cleanActorWounds(actor, restType, options);
     },
 
     /**

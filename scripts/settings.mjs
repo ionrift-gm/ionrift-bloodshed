@@ -16,7 +16,32 @@ export const liveOverrides = new Map();
  */
 export function getSetting(key) {
     if (liveOverrides.has(key)) return liveOverrides.get(key);
-    return game.settings.get(MODULE_ID, key);
+    const val = game.settings.get(MODULE_ID, key);
+    if (key === SETTINGS.SPLATTER_INTENSITY) {
+        if (typeof val === "number" || (typeof val === "string" && val.trim() !== "" && !Number.isNaN(Number(val)))) {
+            const num = Number(val);
+            if (num <= 0.75) return SPLATTER_INTENSITY.GROUNDED;
+            if (num >= 1.5) return SPLATTER_INTENSITY.CINEMATIC;
+            return SPLATTER_INTENSITY.VISCERAL;
+        }
+    }
+    return val;
+}
+
+/** @type {Array<{onSettingsPreview?: Function, onSettingsClose?: Function}>} */
+let _boundControllers = [];
+
+/**
+ * Register the standard Ionrift library footer (Discord, Bug Report, Wiki).
+ * Safe to call from both `init` and `setup` (since `ionrift-bloodshed` sorts
+ * alphabetically before `ionrift-library`, the library context is created
+ * after Bloodshed's `init` hook).
+ */
+export function registerLibraryFooter() {
+    const SettingsLayout = game.ionrift?.library?.SettingsLayout;
+    if (!SettingsLayout?.registerFooter) return;
+    if (SettingsLayout._registeredModules?.has?.(MODULE_ID)) return;
+    SettingsLayout.registerFooter(MODULE_ID);
 }
 
 /**
@@ -31,7 +56,10 @@ export function registerSettings() {
         restricted: true,
         type: Boolean,
         default: true,
-        onChange: val => { if (!val) destroySplatter(); }
+        onChange: val => {
+            if (!val) destroySplatter();
+            _notifyPreview(_boundControllers, SETTINGS.SPLATTER_ENABLED);
+        }
     });
 
     game.settings.register(MODULE_ID, SETTINGS.SPLATTER_INTENSITY, {
@@ -41,12 +69,22 @@ export function registerSettings() {
         config: true,
         restricted: true,
         type: String,
-        default: SPLATTER_INTENSITY.VISCERAL,
         choices: {
             [SPLATTER_INTENSITY.GROUNDED]: "Grounded",
             [SPLATTER_INTENSITY.VISCERAL]: "Visceral",
             [SPLATTER_INTENSITY.CINEMATIC]: "Cinematic"
-        }
+        },
+        default: SPLATTER_INTENSITY.VISCERAL
+    });
+
+    game.settings.register(MODULE_ID, SETTINGS.MORE_BLOOD_ENABLED, {
+        name: "More Blood",
+        hint: "At least doubles the volume of blood droplets, floor pools, and portrait wounds across all splatter scales.",
+        scope: "world",
+        config: true,
+        restricted: true,
+        type: Boolean,
+        default: false
     });
 
     game.settings.register(MODULE_ID, SETTINGS.TOKEN_MARKS_ENABLED, {
@@ -58,6 +96,17 @@ export function registerSettings() {
         type: Boolean,
         default: true,
         onChange: val => { if (!val) clearTokenMarks(); }
+    });
+
+    game.settings.register(MODULE_ID, SETTINGS.DEATH_DESATURATION_ENABLED, {
+        name: "Desaturate Defeated Tokens",
+        hint: "Drain defeated token portraits to 70% grayscale while keeping blood wounds and drips in full color.",
+        scope: "world",
+        config: true,
+        restricted: true,
+        type: Boolean,
+        default: true,
+        onChange: () => _notifyPreview(_boundControllers, SETTINGS.DEATH_DESATURATION_ENABLED)
     });
 
     game.settings.register(MODULE_ID, SETTINGS.MOVEMENT_TRAILS_ENABLED, {
@@ -81,7 +130,7 @@ export function registerSettings() {
         onChange: val => { if (!val) clearAllTokenShakes(); }
     });
 
-    game.ionrift?.library?.SettingsLayout?.registerFooter?.(MODULE_ID);
+    registerLibraryFooter();
 }
 
 /**
@@ -89,6 +138,7 @@ export function registerSettings() {
  * @param {Array<{onSettingsPreview?: Function, onSettingsClose?: Function}>} controllers
  */
 export function bindSettingsLivePreview(controllers) {
+    _boundControllers = Array.isArray(controllers) ? controllers : [];
     Hooks.on("renderSettingsConfig", (app, html) => {
         const prefix = `${MODULE_ID}.`;
         const root = _resolveHtmlRoot(html);

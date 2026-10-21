@@ -39,14 +39,23 @@ import {
 } from "./SplatterRenderer.mjs";
 import { createSeededRng } from "../utils/prng.mjs";
 
-/** @type {PIXI.RenderTexture|null} Accumulated scene floor decal surface (1 draw call) */
+/** @type {PIXI.RenderTexture|null} Accumulated scene floor decal base silhouette surface */
 let _renderTexture = null;
+
+/** @type {PIXI.RenderTexture|null} Accumulated scene floor interior pooling surface */
+let _poolRenderTexture = null;
 
 /** @type {PIXI.Sprite|null} Displays the scene RenderTexture on canvas */
 let _decalSprite = null;
 
+/** @type {PIXI.Sprite|null} Child sprite displaying interior blood pooling over the base silhouette */
+let _poolSprite = null;
+
 /** @type {PIXI.Graphics|null} Redrawn each frame only while particles/slices are active */
 let _flightLayer = null;
+
+/** @type {PIXI.Graphics|null} Child graphics layer for in-flight interior pooling */
+let _flightPoolLayer = null;
 
 /** @type {{x: number, y: number}} RenderTexture origin offset (scene top-left) */
 let _rtOrigin = { x: 0, y: 0 };
@@ -60,7 +69,7 @@ const _activeSlices = [];
 /** @type {Array<Object>} Active settling & creeping portrait blood drips */
 const _activeTokenDrips = [];
 
-/** @type {Map<string, {rt: PIXI.RenderTexture, sprite: PIXI.Sprite, dripGfx: PIXI.Graphics, mask: PIXI.Graphics, w: number, h: number}>} tokenId -> token overlay */
+/** @type {Map<string, {rt: PIXI.RenderTexture, poolRt: PIXI.RenderTexture, sprite: PIXI.Sprite, poolSprite: PIXI.Sprite, dripGfx: PIXI.Graphics, mask: PIXI.Graphics, w: number, h: number}>} tokenId -> token overlay */
 const _tokenOverlays = new Map();
 
 /** @type {number} Running count of baked stamps in the current scene */
@@ -70,6 +79,86 @@ let _stampCount = 0;
 let _lastSwingParity = 1;
 
 let _tickerBound = false;
+
+/**
+ * Resolve the floor elevation of the currently viewed scene level.
+ * Supports Foundry v14 multi-level scenes (`canvas.level`, `canvas.primary.background.elevation`)
+ * as well as v13 single-level scenes.
+ * @param {number|null} [explicitElevation=null]
+ * @returns {number}
+ */
+function _resolveActiveLevelElevation(explicitElevation = null) {
+    if (typeof explicitElevation === "number" && Number.isFinite(explicitElevation)) {
+        return explicitElevation;
+    }
+    const bgElev = canvas?.primary?.background?.elevation;
+    if (typeof bgElev === "number" && Number.isFinite(bgElev) && bgElev !== 0) return bgElev;
+    const lvlBase = canvas?.level?.elevation?.base ?? canvas?.level?.elevation?.bottom;
+    if (typeof lvlBase === "number" && Number.isFinite(lvlBase)) return lvlBase;
+    if (typeof bgElev === "number" && Number.isFinite(bgElev)) return bgElev;
+    const staticBg = globalThis.PrimaryCanvasGroup?.BACKGROUND_ELEVATION;
+    if (typeof staticBg === "number" && Number.isFinite(staticBg)) return staticBg;
+    return 0;
+}
+
+/**
+ * Synchronize the scene decal sprite and flight layer elevations with the active viewed level
+ * (and any elevated strike target) so decals never sort beneath upper-level backgrounds (`elevation > 0`)
+ * or above lower-level tokens (`elevation < 0`).
+ * @param {number|null} [explicitElevation=null]
+ * @param {number|null} [tokenElevation=null]
+ */
+export function syncSplatterLayerElevation(explicitElevation = null, tokenElevation = null) {
+    const floorElev = _resolveActiveLevelElevation(explicitElevation);
+    const flightElev = (typeof tokenElevation === "number" && Number.isFinite(tokenElevation))
+        ? Math.max(floorElev, tokenElevation)
+        : floorElev;
+
+    let changed = false;
+    if (_decalSprite && _decalSprite.elevation !== floorElev) {
+        _decalSprite.elevation = floorElev;
+        changed = true;
+    }
+    if (_flightLayer && _flightLayer.elevation !== flightElev) {
+        _flightLayer.elevation = flightElev;
+        changed = true;
+    }
+    if (changed && canvas?.primary) {
+        canvas.primary.sortDirty = true;
+        if (typeof canvas.primary.sortChildren === "function") {
+            canvas.primary.sortChildren();
+        }
+    }
+}
+
+/**
+ * Re-attach and re-stamp an unlinked token's wound overlay if Foundry redrew the token's children in place.
+ * @param {Token} token
+ */
+export function syncDetachedTokenOverlay(token) {
+    if (!token?.id || token.destroyed || token._destroyed) return;
+    const existing = _tokenOverlays.get(token.id);
+    if (!existing) return;
+    const isAttached = Boolean(
+        existing.sprite
+        && !existing.sprite.destroyed
+        && existing.sprite.parent === token
+        && (!Array.isArray(token.children) || token.children.includes(existing.sprite))
+    );
+    if (isAttached) return;
+
+    const savedSpecs = Array.isArray(existing.stampedSpecs) ? existing.stampedSpecs.slice() : [];
+    clearTokenOverlay(token.id);
+    for (const s of savedSpecs) {
+        stampTokenOverlay({
+            ...s,
+            token,
+            tokenId: token.id,
+            animateDrips: false,
+            rng: createSeededRng(s.seed)
+        });
+    }
+}
 
 /**
  * Check whether a token is eligible to produce splatter decals or dry shrapnel/scars.
@@ -107,6 +196,12 @@ export function spawnSplatter(opts) {
     }
     if (!_renderTexture) return;
 
+    const tokElev = opts.elevation
+        ?? opts.token?.document?.elevation
+        ?? opts.token?.mesh?.elevation
+        ?? null;
+    syncSplatterLayerElevation(opts.levelElevation ?? null, tokElev);
+
     const rng = createSeededRng(opts.seed);
     const bioKey = opts.biology || (opts.actor ? resolveBiologyKey(opts.actor) : "humanoid");
     if (bioKey === "incorporeal") return;
@@ -125,6 +220,7 @@ export function spawnSplatter(opts) {
     const swingTheta = opts.swingTheta ?? rollSlashSwingTheta(rng);
 
     // 1. Token Wound / Battle Scar Overlay (when token or tokenId is provided and enabled)
+    const moreBlood = Boolean(opts.moreBlood);
     if (opts.enableTokenMarks !== false && (opts.token || opts.tokenId)) {
         stampTokenOverlay({
             token: opts.token,
@@ -136,6 +232,8 @@ export function spawnSplatter(opts) {
             palette,
             swingParity,
             swingTheta,
+            moreBlood,
+            seed: opts.seed,
             animateDrips: true,
             rng
         });
@@ -153,7 +251,8 @@ export function spawnSplatter(opts) {
             scaleCfg,
             palette,
             swingParity,
-            swingTheta
+            swingTheta,
+            moreBlood
         }, rng);
 
         const now = _now();
@@ -206,9 +305,10 @@ export function spawnSplatter(opts) {
             angle,
             palette,
             weight: weightCfg.key,
-            scaleMode: scaleCfg.key,
+            scaleMode: scaleCfg,
             swingParity,
-            swingTheta
+            swingTheta,
+            moreBlood
         }, maxCount, rng);
 
         if (burst.length > 0) {
@@ -236,6 +336,12 @@ export function spawnTrailSegment(opts) {
     }
     if (!_renderTexture) return;
 
+    const tokElev = opts.elevation
+        ?? opts.token?.document?.elevation
+        ?? opts.token?.mesh?.elevation
+        ?? null;
+    syncSplatterLayerElevation(opts.levelElevation ?? null, tokElev);
+
     const rng = createSeededRng(opts.seed);
     const bioKey = opts.biology || (opts.actor ? resolveBiologyKey(opts.actor) : "humanoid");
     if (bioKey === "incorporeal") return;
@@ -250,6 +356,7 @@ export function spawnTrailSegment(opts) {
         trailState: opts.trailState || "bloodied",
         palette,
         scaleCfg,
+        moreBlood: Boolean(opts.moreBlood),
         includeRestPool: Boolean(opts.includeRestPool)
     }, rng);
 
@@ -286,14 +393,23 @@ export function bakeHistoryBatch(events, options = {}) {
     }
     if (!_renderTexture || !canvas?.app?.renderer) return;
 
+    syncSplatterLayerElevation(options.levelElevation ?? null, null);
+    const activeLevelId = options.levelId !== undefined
+        ? options.levelId
+        : (canvas?.level?.id ?? null);
+
     const scaleMode = options.scaleMode || "visceral";
+    const moreBlood = Boolean(options.moreBlood);
     const enableTokenMarks = options.enableTokenMarks !== false;
     const scaleCfg = resolveScaleProfile(scaleMode);
     const batchGfx = new PIXI.Graphics();
+    const batchPoolGfx = new PIXI.Graphics();
+    batchGfx._poolGfx = batchPoolGfx;
     let drawn = 0;
 
     for (const ev of events) {
         if (!ev || _stampCount >= MAX_STAMPS_PER_SCENE) break;
+        if (activeLevelId && ev.lvl && ev.lvl !== activeLevelId) continue;
         const rng = createSeededRng(ev.seed);
         const bioKey = ev.bio || "humanoid";
         if (bioKey === "incorporeal") continue;
@@ -307,7 +423,10 @@ export function bakeHistoryBatch(events, options = {}) {
             const swingParity = ev.sp ?? 1;
             const swingTheta = ev.st ?? rollSlashSwingTheta(rng);
 
-            if (enableTokenMarks && ev.tokId) {
+            const allowTokenStamp = typeof options.shouldStampToken === "function"
+                ? options.shouldStampToken(ev.tokId, ev)
+                : true;
+            if (enableTokenMarks && ev.tokId && allowTokenStamp) {
                 stampTokenOverlay({
                     tokenId: ev.tokId,
                     tokenRadius,
@@ -317,6 +436,8 @@ export function bakeHistoryBatch(events, options = {}) {
                     palette,
                     swingParity,
                     swingTheta,
+                    moreBlood,
+                    seed: ev.seed,
                     rng
                 });
             }
@@ -332,7 +453,8 @@ export function bakeHistoryBatch(events, options = {}) {
                     scaleCfg,
                     palette,
                     swingParity,
-                    swingTheta
+                    swingTheta,
+                    moreBlood
                 }, rng);
 
                 drawn += _drawSpecsToGfx(batchGfx, floorSpecs, rng);
@@ -354,7 +476,8 @@ export function bakeHistoryBatch(events, options = {}) {
                 palette,
                 scaleMode,
                 swingParity,
-                swingTheta
+                swingTheta,
+                moreBlood
             }, Math.min(MAX_ACTIVE_PARTICLES, remaining), rng);
 
             for (const p of burst) {
@@ -374,6 +497,7 @@ export function bakeHistoryBatch(events, options = {}) {
                 trailState: ev.tr || "bloodied",
                 palette,
                 scaleCfg,
+                moreBlood,
                 includeRestPool: Boolean(ev.pool)
             }, rng);
 
@@ -388,7 +512,11 @@ export function bakeHistoryBatch(events, options = {}) {
 
     if (drawn > 0) {
         _renderToTexture(canvas.app.renderer, batchGfx, _renderTexture, false);
+        if (_poolRenderTexture) {
+            _renderToTexture(canvas.app.renderer, batchPoolGfx, _poolRenderTexture, false);
+        }
     }
+    batchPoolGfx.destroy();
     batchGfx.destroy();
 }
 
@@ -404,8 +532,36 @@ export function stampTokenOverlay(opts) {
     const entry = _ensureTokenOverlay(token, opts.tokenRadius);
     if (!entry) return;
 
+    if (! (entry.stampedSeeds instanceof Set)) entry.stampedSeeds = new Set();
+    if (! (entry.stampedKeys instanceof Set)) entry.stampedKeys = new Set();
+    if (!Array.isArray(entry.stampedSpecs)) entry.stampedSpecs = [];
+
+    const seed = opts.seed;
+    const wtKey = opts.weightCfg?.key ?? opts.weight ?? "standard";
+    if (seed !== undefined && seed !== null) {
+        if (entry.stampedSeeds.has(seed)) return;
+        entry.stampedSeeds.add(seed);
+        entry.stampedKeys.add(`${seed}:${wtKey}`);
+    }
+
+    entry.stampedSpecs.push({
+        tokenRadius: opts.tokenRadius,
+        angle: opts.angle ?? 0,
+        weapon: opts.weapon ?? "slashing",
+        weightCfg: opts.weightCfg,
+        palette: opts.palette,
+        swingParity: opts.swingParity ?? 1,
+        swingTheta: opts.swingTheta ?? 0.75,
+        moreBlood: Boolean(opts.moreBlood),
+        seed
+    });
+
+    if (!Array.isArray(entry.woundCenters)) entry.woundCenters = [];
+    const visCtx = _createTokenVisibilityContext(token, entry);
     const animateDrips = Boolean(opts.animateDrips && canvas?.app?.ticker);
     const gfx = new PIXI.Graphics();
+    const poolGfx = new PIXI.Graphics();
+    gfx._poolGfx = poolGfx;
     const tokenDrips = drawTokenOverlayMarksGfx(gfx, {
         cx: entry.w / 2,
         cy: entry.h / 2,
@@ -416,10 +572,20 @@ export function stampTokenOverlay(opts) {
         palette: opts.palette,
         swingParity: opts.swingParity ?? 1,
         swingTheta: opts.swingTheta ?? 0.75,
+        moreBlood: Boolean(opts.moreBlood),
+        isVisiblePixel: visCtx?.isVisiblePixel ?? null,
+        visibleCx: visCtx?.visibleCx ?? (entry.w / 2),
+        visibleCy: visCtx?.visibleCy ?? (entry.h / 2),
+        hasTransparency: Boolean(visCtx?.hasTransparency),
+        priorWounds: entry.woundCenters,
         animateDrips
     }, opts.rng || Math.random);
 
     _renderToTexture(canvas.app.renderer, gfx, entry.rt, false);
+    if (entry.poolRt) {
+        _renderToTexture(canvas.app.renderer, poolGfx, entry.poolRt, false);
+    }
+    poolGfx.destroy();
     gfx.destroy();
 
     if (animateDrips && tokenDrips?.length) {
@@ -442,6 +608,88 @@ export function stampTokenOverlay(opts) {
 }
 
 /**
+ * Mop up a couple of stamped wound marks on an unlinked token overlay while always
+ * retaining at least 1 residual blood mark so healed combatants still show blood.
+ * @param {Token} token
+ * @param {number} [maxToRemove=2]
+ */
+export function mopUpTokenOverlayMarks(token, maxToRemove = 2) {
+    if (!token?.id) return;
+    const entry = _tokenOverlays.get(token.id);
+    if (!entry || !Array.isArray(entry.stampedSpecs) || entry.stampedSpecs.length === 0) return;
+
+    const specs = entry.stampedSpecs.slice();
+    const removeCount = Math.min(Math.max(1, maxToRemove), Math.max(0, specs.length - 1));
+    const kept = specs.slice(removeCount).map((spec, idx, arr) => {
+        if (idx === arr.length - 1 && spec.weightCfg?.key) {
+            const curKey = spec.weightCfg.key;
+            const nextKey = curKey === "critical"
+                ? "heavy"
+                : (curKey === "heavy" ? "standard" : "graze");
+            return {
+                ...spec,
+                weightCfg: resolveHitWeight({ weight: nextKey })
+            };
+        }
+        return { ...spec };
+    });
+
+    clearTokenOverlay(token.id);
+    for (const s of kept) {
+        stampTokenOverlay({
+            ...s,
+            token,
+            tokenId: token.id,
+            animateDrips: false,
+            rng: createSeededRng(s.seed)
+        });
+    }
+}
+
+/**
+ * Clear the wound/scar overlay on a single token by Token or token ID.
+ * @param {Token|string} tokenOrId
+ */
+export function clearTokenOverlay(tokenOrId) {
+    const tokenId = typeof tokenOrId === "string" ? tokenOrId : tokenOrId?.id;
+    if (!tokenId) return;
+
+    for (let i = _activeTokenDrips.length - 1; i >= 0; i--) {
+        if (_activeTokenDrips[i]?.tokenId === tokenId) {
+            _activeTokenDrips.splice(i, 1);
+        }
+    }
+
+    const entry = _tokenOverlays.get(tokenId);
+    if (!entry) return;
+    entry.dripGfx?.clear?.();
+    entry.dripGfx?.parent?.removeChild?.(entry.dripGfx);
+    entry.dripGfx?.destroy?.();
+    entry.poolSprite?.parent?.removeChild?.(entry.poolSprite);
+    entry.poolSprite?.destroy?.();
+    entry.sprite?.parent?.removeChild?.(entry.sprite);
+    entry.sprite?.destroy?.();
+    entry.mask?.parent?.removeChild?.(entry.mask);
+    entry.mask?.destroy?.();
+    entry.poolRt?.destroy?.(true);
+    entry.rt?.destroy?.(true);
+    _tokenOverlays.delete(tokenId);
+}
+
+/**
+ * Return the set of stamped `${seed}:${wt}` keys currently rendered on a token's overlay.
+ * @param {Token|string} tokenOrId
+ * @returns {Set<string>|null}
+ */
+export function getTokenOverlayStampKeys(tokenOrId) {
+    const tokenId = typeof tokenOrId === "string" ? tokenOrId : tokenOrId?.id;
+    if (!tokenId) return null;
+    const entry = _tokenOverlays.get(tokenId);
+    if (!entry || entry.sprite?.destroyed) return null;
+    return entry.stampedKeys instanceof Set ? entry.stampedKeys : null;
+}
+
+/**
  * Clear all token wound/scar overlays across the scene.
  */
 export function clearTokenMarks() {
@@ -450,10 +698,13 @@ export function clearTokenMarks() {
         entry.dripGfx?.clear?.();
         entry.dripGfx?.parent?.removeChild?.(entry.dripGfx);
         entry.dripGfx?.destroy?.();
+        entry.poolSprite?.parent?.removeChild?.(entry.poolSprite);
+        entry.poolSprite?.destroy?.();
         entry.sprite?.parent?.removeChild?.(entry.sprite);
         entry.sprite?.destroy?.();
         entry.mask?.parent?.removeChild?.(entry.mask);
         entry.mask?.destroy?.();
+        entry.poolRt?.destroy?.(true);
         entry.rt?.destroy?.(true);
     }
     _tokenOverlays.clear();
@@ -466,10 +717,14 @@ export function clearDecals() {
     _activeParticles.length = 0;
     _activeSlices.length = 0;
     _activeTokenDrips.length = 0;
+    if (_flightPoolLayer) _flightPoolLayer.clear();
     if (_flightLayer) _flightLayer.clear();
     if (_renderTexture && canvas?.app?.renderer) {
         const empty = new PIXI.Graphics();
         _renderToTexture(canvas.app.renderer, empty, _renderTexture, true);
+        if (_poolRenderTexture) {
+            _renderToTexture(canvas.app.renderer, empty, _poolRenderTexture, true);
+        }
         empty.destroy();
     }
     clearTokenMarks();
@@ -485,16 +740,31 @@ export function destroySplatter() {
     _activeTokenDrips.length = 0;
     _stampCount = 0;
     clearTokenMarks();
+    if (_flightPoolLayer) {
+        _flightPoolLayer.clear();
+        _flightPoolLayer.parent?.removeChild?.(_flightPoolLayer);
+        _flightPoolLayer.destroy();
+        _flightPoolLayer = null;
+    }
     if (_flightLayer) {
         _flightLayer.clear();
         _flightLayer.parent?.removeChild(_flightLayer);
         _flightLayer.destroy();
         _flightLayer = null;
     }
+    if (_poolSprite) {
+        _poolSprite.parent?.removeChild?.(_poolSprite);
+        _poolSprite.destroy();
+        _poolSprite = null;
+    }
     if (_decalSprite) {
         _decalSprite.parent?.removeChild(_decalSprite);
         _decalSprite.destroy();
         _decalSprite = null;
+    }
+    if (_poolRenderTexture) {
+        _poolRenderTexture.destroy(true);
+        _poolRenderTexture = null;
     }
     if (_renderTexture) {
         _renderTexture.destroy(true);
@@ -541,6 +811,7 @@ function _unbindTicker() {
 
 function _tick() {
     if (!_activeParticles.length && !_activeSlices.length && !_activeTokenDrips.length) {
+        if (_flightPoolLayer) _flightPoolLayer.clear();
         if (_flightLayer) _flightLayer.clear();
         _unbindTicker();
         return;
@@ -589,6 +860,7 @@ function _tick() {
     _renderFlightLayer();
 
     if (!_activeParticles.length && !_activeSlices.length && !_activeTokenDrips.length) {
+        if (_flightPoolLayer) _flightPoolLayer.clear();
         if (_flightLayer) _flightLayer.clear();
         _unbindTicker();
     }
@@ -636,10 +908,16 @@ function _stepTokenDrips(now, dtScale = 1.0, elapsedMs = 0) {
             const entry = _tokenOverlays.get(tokenId);
             if (!entry?.rt) continue;
             const gfx = new PIXI.Graphics();
+            const poolGfx = new PIXI.Graphics();
+            gfx._poolGfx = poolGfx;
             for (const d of finishedList) {
                 drawTokenDripGfx(gfx, d, 1.0);
             }
             _renderToTexture(renderer, gfx, entry.rt, false);
+            if (entry.poolRt) {
+                _renderToTexture(renderer, poolGfx, entry.poolRt, false);
+            }
+            poolGfx.destroy();
             gfx.destroy();
         }
     }
@@ -673,6 +951,11 @@ function _renderFlightLayer() {
     if (!_flightLayer) return;
     ensureGraphicsCompat(_flightLayer);
     _flightLayer.clear();
+    if (_flightPoolLayer) {
+        ensureGraphicsCompat(_flightPoolLayer);
+        _flightPoolLayer.clear();
+        _flightLayer._poolGfx = _flightPoolLayer;
+    }
 
     // 1. Render growing floor slices, exit jets, or animated impact puddles & smears
     for (const s of _activeSlices) {
@@ -719,6 +1002,7 @@ function _renderFlightLayer() {
         if (s.animKind === "smear") {
             const ox = s.originX ?? s.x;
             const oy = s.originY ?? s.y;
+            const smearColor = s.palette?.primary ?? s.color ?? 0x7A0912;
             if (clampedP < 0.50) {
                 const tf = clampedP / 0.50;
                 const gx = ox + (s.x - ox) * tf;
@@ -728,7 +1012,7 @@ function _renderFlightLayer() {
                 _flightLayer.beginFill(0x000000, 0.22);
                 _flightLayer.drawCircle(gx, gy, dropR * 0.70);
                 _flightLayer.endFill();
-                _flightLayer.beginFill(s.color ?? 0x7A0912, s.alpha ?? 0.92);
+                _flightLayer.beginFill(smearColor, 0.95);
                 _flightLayer.drawCircle(gx, gy - arcZ * 0.85, dropR);
                 _flightLayer.endFill();
             } else {
@@ -741,8 +1025,8 @@ function _renderFlightLayer() {
                     s.headR,
                     (s.smearDist || 0) * ease,
                     s.angle,
-                    s.color,
-                    s.alpha ?? 0.92,
+                    smearColor,
+                    1.0,
                     false
                 );
             }
@@ -760,12 +1044,13 @@ function _renderFlightLayer() {
             const progress = Math.min(1, p.smearStep / Math.max(1, p.smearMaxSteps));
             const easeOut = 1 - Math.pow(1 - progress, 2);
             const currDist = p.fullSmear * easeOut;
-            drawGroundSmearGfx(_flightLayer, p.touchdownX, p.touchdownY, p.size, currDist, p.moveAngle, p.color ?? p.tint, p.alpha ?? 0.9, false);
+            const smearColor = p.palette?.primary ?? p.color ?? p.tint;
+            drawGroundSmearGfx(_flightLayer, p.touchdownX, p.touchdownY, p.size, currDist, p.moveAngle, smearColor, 1.0, false);
 
             const tipX = p.touchdownX + Math.cos(p.moveAngle) * currDist;
             const tipY = p.touchdownY + Math.sin(p.moveAngle) * currDist;
             const tipR = Math.max(0.45, p.size * (1.05 - progress * 0.78));
-            _flightLayer.beginFill(p.palette?.bright ?? p.color ?? p.tint, 0.90);
+            _flightLayer.beginFill(p.palette?.bright ?? smearColor, 0.90);
             _flightLayer.drawCircle(tipX, tipY, tipR);
             _flightLayer.endFill();
             continue;
@@ -836,6 +1121,8 @@ function _stampDecalBatch(particles, slices = []) {
 
     const renderer = canvas.app.renderer;
     const gfx = new PIXI.Graphics();
+    const poolGfx = new PIXI.Graphics();
+    gfx._poolGfx = poolGfx;
     let drawn = 0;
 
     for (const s of slices) {
@@ -858,8 +1145,8 @@ function _stampDecalBatch(particles, slices = []) {
                 s.headR,
                 s.smearDist,
                 s.angle,
-                s.color,
-                s.alpha,
+                s.palette?.primary ?? s.color,
+                1.0,
                 s.withBeads,
                 null,
                 createSeededRng(s.seed || 202)
@@ -880,7 +1167,11 @@ function _stampDecalBatch(particles, slices = []) {
 
     if (drawn > 0) {
         _renderToTexture(renderer, gfx, _renderTexture, false);
+        if (_poolRenderTexture) {
+            _renderToTexture(renderer, poolGfx, _poolRenderTexture, false);
+        }
     }
+    poolGfx.destroy();
     gfx.destroy();
 }
 
@@ -906,10 +1197,16 @@ function _drawLandedParticleToGfx(gfx, p, rng = Math.random) {
 function _bakeImmediateSpecs(specs, rng = Math.random) {
     if (!_renderTexture || !canvas?.app?.renderer) return;
     const gfx = new PIXI.Graphics();
+    const poolGfx = new PIXI.Graphics();
+    gfx._poolGfx = poolGfx;
     const drawn = _drawSpecsToGfx(gfx, specs, rng);
     if (drawn > 0) {
         _renderToTexture(canvas.app.renderer, gfx, _renderTexture, false);
+        if (_poolRenderTexture) {
+            _renderToTexture(canvas.app.renderer, poolGfx, _poolRenderTexture, false);
+        }
     }
+    poolGfx.destroy();
     gfx.destroy();
 }
 
@@ -935,8 +1232,8 @@ function _drawSpecsToGfx(gfx, specs, rng = Math.random) {
                 sm.headR,
                 sm.smearDist,
                 sm.angle,
-                sm.color,
-                sm.alpha,
+                sm.palette?.primary ?? sm.color,
+                1.0,
                 sm.withBeads,
                 null,
                 rng
@@ -970,16 +1267,164 @@ function _drawSpecsToGfx(gfx, specs, rng = Math.random) {
     return drawn;
 }
 
+const ALPHA_GRID_SIZE = 64;
+
+function _summarizeAlphaGrid(grid, gridW, gridH) {
+    let sumU = 0;
+    let sumV = 0;
+    let solidCount = 0;
+    let transparentCount = 0;
+
+    for (let y = 0; y < gridH; y++) {
+        for (let x = 0; x < gridW; x++) {
+            const a = grid[y * gridW + x];
+            if (a < 40) {
+                transparentCount++;
+            } else if (a >= 110) {
+                sumU += (x + 0.5) / gridW;
+                sumV += (y + 0.5) / gridH;
+                solidCount++;
+            }
+        }
+    }
+
+    if (solidCount === 0) return null;
+    const total = gridW * gridH;
+    const hasTransparency = (transparentCount / total) > 0.08;
+    return {
+        grid,
+        gridW,
+        gridH,
+        hasTransparency,
+        centroidU: sumU / solidCount,
+        centroidV: sumV / solidCount
+    };
+}
+
+function _extractTokenAlphaData(token) {
+    if (!token) return null;
+    if (token.alphaMap instanceof Uint8Array && token.alphaMapSize > 0) {
+        return _summarizeAlphaGrid(token.alphaMap, token.alphaMapSize, token.alphaMapSize);
+    }
+
+    if (typeof document === "undefined") return null;
+
+    const tex = token.mesh?.texture ?? token.texture ?? null;
+    const baseTex = tex?.baseTexture ?? null;
+    const resource = baseTex?.resource ?? tex?.source?.resource ?? null;
+    const srcElem = resource?.source ?? tex?._image ?? null;
+    if (!srcElem) return null;
+
+    if (typeof HTMLImageElement !== "undefined" && srcElem instanceof HTMLImageElement) {
+        if (!srcElem.complete || srcElem.naturalWidth <= 0) return null;
+    }
+
+    try {
+        const size = ALPHA_GRID_SIZE;
+        const offCanvas = document.createElement("canvas");
+        offCanvas.width = size;
+        offCanvas.height = size;
+        const ctx = offCanvas.getContext("2d", { willReadFrequently: true });
+        if (!ctx) return null;
+
+        const frame = tex?.frame;
+        if (frame && frame.width > 0 && frame.height > 0) {
+            ctx.drawImage(srcElem, frame.x, frame.y, frame.width, frame.height, 0, 0, size, size);
+        } else {
+            ctx.drawImage(srcElem, 0, 0, size, size);
+        }
+
+        const rgba = ctx.getImageData(0, 0, size, size).data;
+        const grid = new Uint8Array(size * size);
+        for (let i = 0, p = 3; i < grid.length; i++, p += 4) {
+            grid[i] = rgba[p];
+        }
+        return _summarizeAlphaGrid(grid, size, size);
+    } catch {
+        return null;
+    }
+}
+
+function _createTokenVisibilityContext(token, entry) {
+    if (!entry.alphaData) {
+        entry.alphaData = _extractTokenAlphaData(token);
+    }
+    const alphaData = entry.alphaData;
+    if (!alphaData) return null;
+
+    const { grid, gridW, gridH, hasTransparency, centroidU, centroidV } = alphaData;
+    const w = entry.w;
+    const h = entry.h;
+    const cx = w / 2;
+    const cy = h / 2;
+
+    const doc = token?.document ?? token;
+    const scaleX = doc?.texture?.scaleX ?? 1;
+    const scaleY = doc?.texture?.scaleY ?? 1;
+    const meshW = Math.max(8, Math.abs(token?.mesh?.width || (w * Math.abs(scaleX))));
+    const meshH = Math.max(8, Math.abs(token?.mesh?.height || (h * Math.abs(scaleY))));
+    const meshRad = typeof token?.mesh?.rotation === "number"
+        ? token.mesh.rotation
+        : (typeof token?.mesh?.angle === "number"
+            ? ((token.mesh.angle * Math.PI) / 180)
+            : (((doc?.rotation ?? 0) * Math.PI) / 180));
+    const cos = Math.cos(-meshRad);
+    const sin = Math.sin(-meshRad);
+    const signX = scaleX < 0 ? -1 : 1;
+    const signY = scaleY < 0 ? -1 : 1;
+
+    const localRx = (centroidU - 0.5) * meshW * signX;
+    const localRy = (centroidV - 0.5) * meshH * signY;
+    const fwdCos = Math.cos(meshRad);
+    const fwdSin = Math.sin(meshRad);
+    const visibleCx = cx + (localRx * fwdCos - localRy * fwdSin);
+    const visibleCy = cy + (localRx * fwdSin + localRy * fwdCos);
+
+    const sampleAlpha = (px, py) => {
+        const dx = px - cx;
+        const dy = py - cy;
+        const rx = (dx * cos - dy * sin) * signX;
+        const ry = (dx * sin + dy * cos) * signY;
+        const u = 0.5 + rx / meshW;
+        const v = 0.5 + ry / meshH;
+        if (u < 0.01 || u > 0.99 || v < 0.01 || v > 0.99) return 0;
+        const gx = Math.min(gridW - 1, Math.max(0, Math.floor(u * gridW)));
+        const gy = Math.min(gridH - 1, Math.max(0, Math.floor(v * gridH)));
+        return grid[gy * gridW + gx];
+    };
+
+    const isVisiblePixel = (px, py) => {
+        if (sampleAlpha(px, py) < 110) return false;
+        const inset = 2.2;
+        let solidNeighbors = 0;
+        if (sampleAlpha(px + inset, py) >= 80) solidNeighbors++;
+        if (sampleAlpha(px - inset, py) >= 80) solidNeighbors++;
+        if (sampleAlpha(px, py + inset) >= 80) solidNeighbors++;
+        if (sampleAlpha(px, py - inset) >= 80) solidNeighbors++;
+        return solidNeighbors >= 3;
+    };
+
+    return { isVisiblePixel, visibleCx, visibleCy, hasTransparency };
+}
+
 function _ensureTokenOverlay(token, explicitRingRadius = null) {
     if (!token?.id || typeof token.addChild !== "function") return null;
     const existing = _tokenOverlays.get(token.id);
-    if (existing && !existing.sprite?.destroyed && existing.sprite?.parent === token) {
+    const isAttached = Boolean(
+        existing
+        && !existing.sprite?.destroyed
+        && existing.sprite?.parent === token
+        && (!Array.isArray(token.children) || token.children.includes(existing.sprite))
+    );
+    if (isAttached) {
         return existing;
     }
     if (existing) {
         existing.dripGfx?.destroy?.();
+        existing.poolSprite?.destroy?.();
         existing.sprite?.destroy?.();
         existing.mask?.destroy?.();
+        existing.poolRt?.destroy?.(true);
         existing.rt?.destroy?.(true);
         _tokenOverlays.delete(token.id);
     }
@@ -989,13 +1434,24 @@ function _ensureTokenOverlay(token, explicitRingRadius = null) {
     const w = Math.max(32, Math.round(token.w ?? token.bounds?.width ?? ((doc?.width ?? 1) * gridSize)));
     const h = Math.max(32, Math.round(token.h ?? token.bounds?.height ?? ((doc?.height ?? 1) * gridSize)));
     const ringRadius = explicitRingRadius ?? resolveVisualTokenRadius(token, token.actor, w, h);
-    const maskRadius = Math.min(Math.min(w, h) * 0.46, ringRadius * 0.96);
+    const alphaData = _extractTokenAlphaData(token);
+    const maskRadius = alphaData?.hasTransparency
+        ? Math.max(w, h) * 0.49
+        : Math.min(Math.min(w, h) * 0.46, ringRadius * 0.96);
 
     const rt = PIXI.RenderTexture.create({ width: w, height: h, resolution: 1 });
+    const poolRt = PIXI.RenderTexture.create({ width: w, height: h, resolution: 1 });
     const sprite = new PIXI.Sprite(rt);
     sprite.name = "ionrift-bloodshed-token-marks";
     sprite.alpha = 0.90;
     sprite.eventMode = "none";
+
+    const poolSprite = new PIXI.Sprite(poolRt);
+    poolSprite.name = "ionrift-bloodshed-token-pool";
+    poolSprite.eventMode = "none";
+    if (typeof sprite.addChild === "function") {
+        sprite.addChild(poolSprite);
+    }
 
     const dripGfx = ensureGraphicsCompat(new PIXI.Graphics());
     dripGfx.name = "ionrift-bloodshed-token-drips";
@@ -1006,14 +1462,27 @@ function _ensureTokenOverlay(token, explicitRingRadius = null) {
     mask.beginFill(0xFFFFFF, 1.0);
     mask.drawCircle(w / 2, h / 2, maskRadius);
     mask.endFill();
+    mask.zIndex = -0.5;
+    sprite.zIndex = -0.5;
+    dripGfx.zIndex = -0.4;
     sprite.mask = mask;
     dripGfx.mask = mask;
 
-    token.addChild(mask);
-    token.addChild(sprite);
-    token.addChild(dripGfx);
+    const uiAnchor = token.bars ?? token.effects ?? null;
+    const anchorIdx = (uiAnchor && Array.isArray(token.children))
+        ? token.children.indexOf(uiAnchor)
+        : -1;
+    if (anchorIdx >= 0 && typeof token.addChildAt === "function") {
+        token.addChildAt(mask, anchorIdx);
+        token.addChildAt(sprite, anchorIdx + 1);
+        token.addChildAt(dripGfx, anchorIdx + 2);
+    } else {
+        token.addChild(mask);
+        token.addChild(sprite);
+        token.addChild(dripGfx);
+    }
 
-    const entry = { rt, sprite, dripGfx, mask, w, h, ringRadius };
+    const entry = { rt, poolRt, sprite, poolSprite, dripGfx, mask, w, h, ringRadius, alphaData };
     _tokenOverlays.set(token.id, entry);
     return entry;
 }
@@ -1034,15 +1503,31 @@ function _initLayers() {
         resolution: 1
     });
 
+    _poolRenderTexture = PIXI.RenderTexture.create({
+        width: rtW,
+        height: rtH,
+        resolution: 1
+    });
+
     _decalSprite = new PIXI.Sprite(_renderTexture);
     _decalSprite.name = "ionrift-bloodshed-decals";
     _decalSprite.position.set(_rtOrigin.x, _rtOrigin.y);
     _decalSprite.alpha = 0.88;
     _decalSprite.eventMode = "none";
 
-    // PrimaryCanvasGroup sorts children by elevation and sortLayer (TILES = 300, TOKENS = 500/700).
-    // Placing decals at sortLayer 350 keeps stains above map background & floor tiles and beneath token meshes.
-    _decalSprite.elevation = 0;
+    _poolSprite = new PIXI.Sprite(_poolRenderTexture);
+    _poolSprite.name = "ionrift-bloodshed-pool";
+    _poolSprite.eventMode = "none";
+    if (typeof _decalSprite.addChild === "function") {
+        _decalSprite.addChild(_poolSprite);
+    }
+
+    const baseElevation = _resolveActiveLevelElevation();
+
+    // PrimaryCanvasGroup sorts children by elevation and sortLayer (SCENE = 0, TILES = 500, TOKENS = 700).
+    // Matching the active level's floor elevation and placing decals at sortLayer 350 keeps stains
+    // above map background & floor tiles and beneath token meshes across all scene levels.
+    _decalSprite.elevation = baseElevation;
     _decalSprite.sortLayer = 350;
     _decalSprite.sort = 999999;
     _decalSprite.zIndex = 0;
@@ -1050,10 +1535,18 @@ function _initLayers() {
     _flightLayer = ensureGraphicsCompat(new PIXI.Graphics());
     _flightLayer.name = "ionrift-bloodshed-flight";
     _flightLayer.eventMode = "none";
-    _flightLayer.elevation = 0;
+    _flightLayer.elevation = baseElevation;
     _flightLayer.sortLayer = 950;
     _flightLayer.sort = 999999;
     _flightLayer.zIndex = 100;
+
+    _flightPoolLayer = ensureGraphicsCompat(new PIXI.Graphics());
+    _flightPoolLayer.name = "ionrift-bloodshed-flight-pool";
+    _flightPoolLayer.eventMode = "none";
+    if (typeof _flightLayer.addChild === "function") {
+        _flightLayer.addChild(_flightPoolLayer);
+    }
+    _flightLayer._poolGfx = _flightPoolLayer;
 
     const parent = canvas.primary ?? canvas.stage;
     if (!parent) return;

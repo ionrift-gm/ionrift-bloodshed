@@ -338,10 +338,23 @@ export function buildGrowingSliceSpec(opts, rng = Math.random) {
             const tipTaper = t < 0.72 ? (1.0 - t * 0.22) : Math.max(0.08, (1.0 - t) / 0.28);
             const undulation = 0.88 + 0.12 * Math.sin(t * Math.PI * freq1 + phase);
             w = Math.max(0.35, maxHalfWidth * rampIn * tipTaper * undulation);
+        } else if (envelopeMode === "tokenSlash") {
+            const crescent = Math.pow(Math.sin(t * Math.PI), 0.50);
+            const asymBias = 1.0 - 0.18 * (t - 0.35);
+            const undulation = 0.86 + 0.18 * Math.sin(t * Math.PI * freq1 + phase) + 0.10 * Math.cos(t * Math.PI * freq2);
+            w = Math.max(0.55, maxHalfWidth * crescent * asymBias * undulation);
+        } else if (envelopeMode === "bluntArm") {
+            // Wide fused base -> pinched liquid neck -> swollen bulbous club droplet head at the tip
+            const baseFlare = Math.max(0, 1 - t * 2.2) * 0.65;
+            const neckWaist = 0.38;
+            const bulbSwell = Math.exp(-Math.pow((t - 0.76) / 0.22, 2)) * 0.62;
+            const tipCap = t > 0.84 ? Math.sqrt(Math.max(0, 1 - Math.pow((t - 0.84) / 0.16, 2))) : 1.0;
+            const undulation = 0.90 + 0.12 * Math.sin(t * Math.PI * freq1 + phase);
+            w = Math.max(0.35, maxHalfWidth * (neckWaist + baseFlare + bulbSwell) * tipCap * undulation);
         } else {
-            const envelope = Math.sin(Math.pow(t, 0.42) * Math.PI) * Math.pow(1 - t * 0.74, 1.4);
-            const undulation = 0.72 + 0.28 * Math.sin(t * Math.PI * freq1 + phase) + 0.14 * Math.cos(t * Math.PI * freq2);
-            w = Math.max(0.25, maxHalfWidth * envelope * undulation);
+            const envelope = Math.sin(Math.pow(t, 0.45) * Math.PI) * Math.pow(1 - t * 0.58, 1.15);
+            const undulation = 0.75 + 0.25 * Math.sin(t * Math.PI * freq1 + phase) + 0.12 * Math.cos(t * Math.PI * freq2);
+            w = Math.max(0.35, maxHalfWidth * envelope * undulation);
         }
 
         if (walls.length > 0 && i > 0) {
@@ -643,8 +656,11 @@ export function createWeaponFloorSignatureSpecs(opts, rng = Math.random) {
         scaleCfg = SCALE_PROFILES.visceral,
         palette = PALETTES.humanoid,
         swingParity = 1,
-        swingTheta = 0.75
+        swingTheta = 0.75,
+        moreBlood = false
     } = opts;
+
+    const volumeMult = moreBlood ? 2.25 : 1.0;
 
     const growingSlices = [];
     const immediateSmears = [];
@@ -654,7 +670,7 @@ export function createWeaponFloorSignatureSpecs(opts, rng = Math.random) {
         return { growingSlices, immediateSmears, immediatePuddles };
     }
 
-    const wallBoundRadius = tokenRadius + 160;
+    const wallBoundRadius = tokenRadius + Math.round(160 * Math.max(1, scaleCfg.sliceLenMult));
     const walls = opts.walls ?? collectBlockingWallSegments({
         minX: x - wallBoundRadius,
         minY: y - wallBoundRadius,
@@ -663,7 +679,7 @@ export function createWeaponFloorSignatureSpecs(opts, rng = Math.random) {
     });
 
     if (weapon === "slashing") {
-        const numSlices = weightCfg.sliceCount;
+        const numSlices = Math.max(1, Math.round(weightCfg.sliceCount * (moreBlood ? 2.0 : 1.0)));
         const baseRimReach = (18 + 46 * weightCfg.speedMult) * scaleCfg.sliceLenMult;
 
         for (let s = 0; s < numSlices; s++) {
@@ -698,7 +714,7 @@ export function createWeaponFloorSignatureSpecs(opts, rng = Math.random) {
                 palette,
                 mistSide: swingParity,
                 includeMist: true,
-                mistDensity: weightCfg.mistDensity,
+                mistDensity: weightCfg.mistDensity * volumeMult,
                 delayMs: s * (22 + rng() * 18),
                 durationMs: SLICE_GROW_DURATION_MS
             }, rng));
@@ -720,7 +736,8 @@ export function createWeaponFloorSignatureSpecs(opts, rng = Math.random) {
             headR: 1.4 + weightCfg.mult * (0.9 + rng() * 0.5),
             smearDist: 4.0 + rng() * 3.5,
             angle: entryClamped.hit ? entryClamped.hit.normalAngle : (angle + Math.PI + (rng() - 0.5) * 0.35),
-            color: palette.dark,
+            color: palette.primary,
+            palette,
             alpha: 0.88,
             withBeads: false,
             delayMs: 18,
@@ -740,7 +757,7 @@ export function createWeaponFloorSignatureSpecs(opts, rng = Math.random) {
         const maxHalfWidth = (2.1 + rng() * 0.6) + weightCfg.mult * (2.4 + rng() * 0.7);
 
         const extraDashes = [];
-        const dashCount = Math.max(2, Math.round(weightCfg.mult * (2.6 + rng() * 1.6)));
+        const dashCount = Math.max(2, Math.round(weightCfg.mult * (2.6 + rng() * 1.6) * volumeMult));
         const maxTerminalTail = (14 + 20 * weightCfg.speedMult) * scaleCfg.sliceLenMult;
         for (let d = 0; d < dashCount; d++) {
             const frac = (d + 0.3 + rng() * 0.4) / dashCount;
@@ -774,19 +791,20 @@ export function createWeaponFloorSignatureSpecs(opts, rng = Math.random) {
             palette,
             mistSide: 0,
             includeMist: true,
-            mistDensity: weightCfg.mistDensity * 0.42,
+            mistDensity: weightCfg.mistDensity * 0.42 * volumeMult,
             envelopeMode: "pierce",
             extraDashes,
             delayMs: 0,
             durationMs: SLICE_GROW_DURATION_MS
         }, rng));
 
-        if (weightCfg.mult >= 0.85) {
-            const secSide = rng() < 0.5 ? 1 : -1;
-            const secOffset = secSide * (maxHalfWidth + 2.4 + rng() * 3.0);
+        const secJetCount = (weightCfg.mult >= 0.85 ? 1 : 0) + (moreBlood ? 2 : 0);
+        for (let sj = 0; sj < secJetCount; sj++) {
+            const secSide = (sj % 2 === 0 ? 1 : -1) * (rng() < 0.5 ? 1 : -1);
+            const secOffset = secSide * (maxHalfWidth + 2.4 + rng() * 3.0 + sj * 2.5);
             const s2x = sx + Math.cos(perp) * secOffset + Math.cos(pierceAngle) * (4 + rng() * 6);
             const s2y = sy + Math.sin(perp) * secOffset + Math.sin(pierceAngle) * (4 + rng() * 6);
-            const s2Angle = pierceAngle + secSide * (0.04 + rng() * 0.08);
+            const s2Angle = pierceAngle + secSide * (0.04 + rng() * 0.10);
             const s2Len = jetLen * (0.58 + rng() * 0.24);
             const e2x = s2x + Math.cos(s2Angle) * s2Len;
             const e2y = s2y + Math.sin(s2Angle) * s2Len;
@@ -803,12 +821,12 @@ export function createWeaponFloorSignatureSpecs(opts, rng = Math.random) {
                 includeMist: false,
                 mistDensity: 0,
                 envelopeMode: "pierce",
-                delayMs: 24,
+                delayMs: 24 + sj * 18,
                 durationMs: SLICE_GROW_DURATION_MS
             }, rng));
         }
     } else if (weapon === "bludgeoning") {
-        const puddleCenters = Math.max(2, Math.round(weightCfg.mult * 4));
+        const puddleCenters = Math.max(2, Math.round(weightCfg.mult * 4 * volumeMult));
         for (let c = 0; c < puddleCenters; c++) {
             const isInnerFootprint = (c === 0 && puddleCenters >= 2 && rng() < 0.70) || rng() < 0.28;
             const spreadA = isInnerFootprint
@@ -857,7 +875,7 @@ export function createWeaponFloorSignatureSpecs(opts, rng = Math.random) {
     }
 
     // Occasional under-token drips & spatters inside the footprint so moving away never leaves a clean circular aperture
-    const underDropCount = Math.max(1, Math.round((1 + rng() * 2.2) * Math.pow(weightCfg.mult, 0.5)));
+    const underDropCount = Math.max(1, Math.round((1 + rng() * 2.2) * Math.pow(weightCfg.mult, 0.5) * volumeMult));
     for (let u = 0; u < underDropCount; u++) {
         const uAngle = angle + (rng() - 0.5) * Math.PI * 1.65;
         const uDist = tokenRadius * (0.14 + Math.pow(rng(), 0.85) * 0.72);
@@ -881,6 +899,7 @@ export function createWeaponFloorSignatureSpecs(opts, rng = Math.random) {
             smearDist,
             angle: smearAngle,
             color: pickPaletteTone(palette, rng),
+            palette,
             alpha: 0.88 + rng() * 0.10,
             withBeads: !isDrip && smearDist > headR * 1.5,
             delayMs: 25 + u * 35 + Math.floor(rng() * 30),
@@ -918,9 +937,11 @@ export function createSplatterBurstParticles(opts, maxCount = 150, rng = Math.ra
         scaleMode = "visceral",
         swingParity = 1,
         swingTheta = 0.75,
+        moreBlood = false,
         tint
     } = opts;
 
+    const volumeMult = moreBlood ? 2.25 : 1.0;
     const weapon = explicitWeapon || (["slashing", "piercing", "bludgeoning"].includes(type) ? type : "slashing");
     const tokenRadius = explicitRadius ?? (Math.max(tokenW, tokenH, 64) / 2);
     const sizeScale = Math.max(0.75, Math.min(2.2, Math.max(tokenW, tokenH, 100) / 100));
@@ -929,7 +950,7 @@ export function createSplatterBurstParticles(opts, maxCount = 150, rng = Math.ra
     const weightCfg = resolveHitWeight({ weight, isCritical, damageAmount, maxHp, intensity });
     const scaleCfg = resolveScaleProfile(scaleMode);
 
-    const wallBoundRadius = tokenRadius + 180;
+    const wallBoundRadius = tokenRadius + Math.round(180 * Math.max(1, scaleCfg.velocityMult));
     const walls = opts.walls ?? collectBlockingWallSegments({
         minX: x - wallBoundRadius,
         minY: y - wallBoundRadius,
@@ -941,9 +962,9 @@ export function createSplatterBurstParticles(opts, maxCount = 150, rng = Math.ra
     if (palette.material === "dry") {
         const baseFragments = { slashing: 7, piercing: 6, bludgeoning: 10 };
         const fragCount = weightCfg.isGraze
-            ? (1 + Math.floor(rng() * 2))
-            : Math.max(2, Math.round((baseFragments[weapon] || 7) * Math.pow(weightCfg.mult, 0.65) * scaleCfg.dropletMult));
-        const gritCount = weightCfg.isGraze ? 1 : Math.round(fragCount * 1.1);
+            ? Math.round((1 + Math.floor(rng() * 2)) * volumeMult)
+            : Math.max(2, Math.round((baseFragments[weapon] || 7) * Math.pow(weightCfg.mult, 0.65) * scaleCfg.dropletMult * volumeMult));
+        const gritCount = weightCfg.isGraze ? Math.round(volumeMult) : Math.round(fragCount * 1.1);
         const total = Math.min(maxCount, fragCount + gritCount);
         const strikeYawShift = (rng() - 0.5) * 0.32;
         const particles = [];
@@ -967,25 +988,25 @@ export function createSplatterBurstParticles(opts, maxCount = 150, rng = Math.ra
                 const fanSpread = (frac - 0.5) * 0.85 + (rng() - 0.5) * 0.32;
                 spawnAngle = baseSlashDir + fanSpread * 0.65;
                 dir = baseSlashDir + fanSpread;
-                speed = (isGrit ? (0.85 + rng() * 1.7) : (1.1 + rng() * 2.1)) * weightCfg.speedMult;
+                speed = (isGrit ? (0.85 + rng() * 1.7) : (1.1 + rng() * 2.1)) * weightCfg.speedMult * scaleCfg.velocityMult;
             } else if (weapon === "piercing") {
                 const isEntrySpall = i % 2 === 0 || weightCfg.isGraze;
                 if (isEntrySpall) {
                     const spread = strikeYawShift + (frac - 0.5) * 1.15 + (rng() - 0.5) * 0.38;
                     spawnAngle = angle + Math.PI + spread * 0.55;
                     dir = angle + Math.PI + spread;
-                    speed = (0.8 + rng() * 1.45) * weightCfg.speedMult;
+                    speed = (0.8 + rng() * 1.45) * weightCfg.speedMult * scaleCfg.velocityMult;
                 } else {
                     const spread = strikeYawShift + (frac - 0.5) * 0.90 + (rng() - 0.5) * 0.32;
                     spawnAngle = angle + spread * 0.50;
                     dir = angle + spread;
-                    speed = (1.15 + rng() * 2.0) * weightCfg.speedMult;
+                    speed = (1.15 + rng() * 2.0) * weightCfg.speedMult * scaleCfg.velocityMult;
                 }
             } else {
                 const radialSpread = strikeYawShift + (frac - 0.5) * Math.PI * 1.65 + (rng() - 0.5) * 0.42;
                 spawnAngle = angle + radialSpread * 0.82;
                 dir = angle + radialSpread;
-                speed = (isGrit ? (0.75 + rng() * 1.55) : (1.0 + rng() * 2.0)) * weightCfg.speedMult;
+                speed = (isGrit ? (0.75 + rng() * 1.55) : (1.0 + rng() * 2.0)) * weightCfg.speedMult * scaleCfg.velocityMult;
             }
 
             if (isGrit) {
@@ -998,7 +1019,7 @@ export function createSplatterBurstParticles(opts, maxCount = 150, rng = Math.ra
 
             let allowUnderToken = !weightCfg.isGraze && (i % 4 === 1 || rng() < 0.16);
             const z0 = 9 + rng() * 8;
-            const vz0 = zVel + 1.1;
+            const vz0 = zVel + 1.1 + Math.max(0, (scaleCfg.velocityMult - 1.5) * 0.30);
             const airSteps = Math.max(12, Math.ceil(((vz0 - 0.15) + Math.sqrt(Math.max(0, (vz0 - 0.15) * (vz0 - 0.15) + 2 * 0.30 * z0))) / 0.30));
             const dragSum = 0.958 * (1 - Math.pow(0.958, airSteps)) / (1 - 0.958);
             const spawnDist = allowUnderToken
@@ -1078,9 +1099,9 @@ export function createSplatterBurstParticles(opts, maxCount = 150, rng = Math.ra
 
     // FLUID CREATURES (Two-stage airborne circle -> landed ground smear)
     const baseCounts = { slashing: 22, piercing: 9, bludgeoning: 26 };
-    const totalIntensity = weightCfg.mult * sizeScale * scaleCfg.dropletMult;
+    const totalIntensity = weightCfg.mult * sizeScale * scaleCfg.dropletMult * volumeMult;
     const rawCount = weightCfg.isGraze
-        ? Math.max(2, Math.round((2 + Math.floor(rng() * 3)) * scaleCfg.dropletMult))
+        ? Math.max(2, Math.round((2 + Math.floor(rng() * 3)) * scaleCfg.dropletMult * volumeMult))
         : Math.max(3, Math.round((baseCounts[weapon] || 20) * totalIntensity));
     const count = Math.min(maxCount, rawCount);
     if (count <= 0) return [];
@@ -1121,7 +1142,7 @@ export function createSplatterBurstParticles(opts, maxCount = 150, rng = Math.ra
         let allowUnderToken = !weightCfg.isGraze && (i % 4 === 1 || rng() < 0.18);
         const spawnAngle = dir + (rng() - 0.5) * (weightCfg.isGraze ? 0.22 : (allowUnderToken ? 0.85 : 0.42));
         const z0 = (weightCfg.isGraze ? 9 : 12) + rng() * 8;
-        const vz0 = zVel + (weightCfg.isGraze ? 0.8 : 1.15);
+        const vz0 = zVel + (weightCfg.isGraze ? 0.8 : 1.15) + Math.max(0, (scaleCfg.velocityMult - 1.5) * 0.35);
         const airSteps = Math.max(14, Math.ceil(((vz0 - 0.12) + Math.sqrt(Math.max(0, (vz0 - 0.12) * (vz0 - 0.12) + 2 * 0.24 * z0))) / 0.24));
         const dragSum = 0.955 * (1 - Math.pow(0.955, airSteps)) / (1 - 0.955);
 
@@ -1503,8 +1524,11 @@ export function generateTrailSegmentSpecs(opts, rng = Math.random) {
         trailState = "bloodied",
         palette = PALETTES.humanoid,
         scaleCfg = SCALE_PROFILES.visceral,
+        moreBlood = false,
         includeRestPool = false
     } = opts;
+
+    const stepDistScale = moreBlood ? 0.44 : 1.0;
 
     const growingSlices = [];
     const immediateSmears = [];
@@ -1537,7 +1561,7 @@ export function generateTrailSegmentSpecs(opts, rng = Math.random) {
     const isDry = palette.material === "dry";
 
     let accumDist = 0;
-    let nextStepDist = rollNextTrailStepDist(trailState, isDry, rng);
+    let nextStepDist = rollNextTrailStepDist(trailState, isDry, rng) * stepDistScale;
     let stepsUntilSmear = rollStepsUntilNextSmear(trailState, rng);
     let lastMoveAngle = 0;
 
@@ -1571,7 +1595,7 @@ export function generateTrailSegmentSpecs(opts, rng = Math.random) {
             if (triggerLongSmear) {
                 stepsUntilSmear = rollStepsUntilNextSmear(trailState, rng);
             }
-            nextStepDist = rollNextTrailStepDist(trailState, isDry, rng);
+            nextStepDist = rollNextTrailStepDist(trailState, isDry, rng) * stepDistScale;
 
             const latOffset = sampleFootprintLateralOffset(tokenRadius, rng);
             const backOffset = tokenRadius * (0.04 + rng() * 0.52);
@@ -1759,7 +1783,8 @@ export function generateTrailSegmentSpecs(opts, rng = Math.random) {
                     headR: headR * 1.08,
                     smearDist: smearDist * 0.90,
                     angle: smearAngle,
-                    color: palette.dark,
+                    color: palette.primary,
+                    palette,
                     alpha: 0.84,
                     withBeads: false
                 });
@@ -1771,6 +1796,7 @@ export function generateTrailSegmentSpecs(opts, rng = Math.random) {
                 smearDist,
                 angle: smearAngle,
                 color: pickPaletteTone(palette, rng),
+                palette,
                 alpha: 0.92,
                 withBeads: smearDist > headR * 1.6
             });
@@ -1791,6 +1817,7 @@ export function generateTrailSegmentSpecs(opts, rng = Math.random) {
                     smearDist: 0,
                     angle: lobeA,
                     color: pickPaletteTone(palette, rng),
+                    palette,
                     alpha: 0.90,
                     withBeads: false
                 });
@@ -1814,6 +1841,7 @@ export function generateTrailSegmentSpecs(opts, rng = Math.random) {
                     smearDist: sTail,
                     angle: sAngle,
                     color: pickPaletteTone(palette, rng),
+                    palette,
                     alpha: 0.86,
                     withBeads: false
                 });

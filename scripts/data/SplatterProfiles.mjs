@@ -170,40 +170,80 @@ export const WEIGHT_PROFILES = {
 export const SCALE_PROFILES = {
     [SPLATTER_INTENSITY.GROUNDED]: {
         key: SPLATTER_INTENSITY.GROUNDED,
-        sliceLenMult: 1.00,
-        velocityMult: 1.00,
-        smearLenMult: 1.00,
-        dropletMult: 0.85
-    },
-    [SPLATTER_INTENSITY.VISCERAL]: {
-        key: SPLATTER_INTENSITY.VISCERAL,
-        sliceLenMult: 1.32,
-        velocityMult: 1.25,
-        smearLenMult: 1.12,
-        dropletMult: 1.00
-    },
-    [SPLATTER_INTENSITY.CINEMATIC]: {
-        key: SPLATTER_INTENSITY.CINEMATIC,
         sliceLenMult: 1.75,
         velocityMult: 1.55,
         smearLenMult: 1.25,
-        dropletMult: 1.20
+        dropletMult: 1.10
+    },
+    [SPLATTER_INTENSITY.VISCERAL]: {
+        key: SPLATTER_INTENSITY.VISCERAL,
+        sliceLenMult: 2.50,
+        velocityMult: 2.30,
+        smearLenMult: 1.60,
+        dropletMult: 1.28
+    },
+    [SPLATTER_INTENSITY.CINEMATIC]: {
+        key: SPLATTER_INTENSITY.CINEMATIC,
+        sliceLenMult: 3.45,
+        velocityMult: 3.25,
+        smearLenMult: 2.00,
+        dropletMult: 1.50
     }
 };
 
 /**
- * Resolve scale profile from setting value (including legacy aliases).
- * @param {string} [val]
- * @returns {{key: string, sliceLenMult: number, velocityMult: number, smearLenMult: number, dropletMult: number}}
+ * Resolve scale profile from slider numeric value (`0.5`–`2.5`) or preset string (including legacy aliases).
+ * - `0.5` matches Grounded
+ * - `1.0` matches Visceral (default)
+ * - `2.0` matches Cinematic (and scales smoothly up to `2.5`)
+ * @param {number|string|Object} [val]
+ * @returns {{key: string, scale: number, sliceLenMult: number, velocityMult: number, smearLenMult: number, dropletMult: number}}
  */
 export function resolveScaleProfile(val) {
+    if (val && typeof val === "object" && typeof val.sliceLenMult === "number") {
+        return val;
+    }
     if (val === SPLATTER_INTENSITY.GROUNDED || val === SPLATTER_INTENSITY.SUBTLE) {
-        return SCALE_PROFILES[SPLATTER_INTENSITY.GROUNDED];
+        return { ...SCALE_PROFILES[SPLATTER_INTENSITY.GROUNDED], scale: 0.5 };
     }
     if (val === SPLATTER_INTENSITY.CINEMATIC || val === SPLATTER_INTENSITY.DRAMATIC) {
-        return SCALE_PROFILES[SPLATTER_INTENSITY.CINEMATIC];
+        return { ...SCALE_PROFILES[SPLATTER_INTENSITY.CINEMATIC], scale: 2.0 };
     }
-    return SCALE_PROFILES[SPLATTER_INTENSITY.VISCERAL];
+    if (val === SPLATTER_INTENSITY.VISCERAL || val === SPLATTER_INTENSITY.MODERATE) {
+        return { ...SCALE_PROFILES[SPLATTER_INTENSITY.VISCERAL], scale: 1.0 };
+    }
+
+    const num = typeof val === "number" ? val : Number.parseFloat(val);
+    if (Number.isFinite(num)) {
+        const s = Math.max(0.25, Math.min(3.0, num));
+        const g = SCALE_PROFILES[SPLATTER_INTENSITY.GROUNDED];
+        const v = SCALE_PROFILES[SPLATTER_INTENSITY.VISCERAL];
+        const c = SCALE_PROFILES[SPLATTER_INTENSITY.CINEMATIC];
+
+        if (s <= 1.0) {
+            const t = (s - 0.5) / 0.5;
+            return {
+                key: s <= 0.65 ? SPLATTER_INTENSITY.GROUNDED : SPLATTER_INTENSITY.VISCERAL,
+                scale: s,
+                sliceLenMult: g.sliceLenMult + (v.sliceLenMult - g.sliceLenMult) * t,
+                velocityMult: g.velocityMult + (v.velocityMult - g.velocityMult) * t,
+                smearLenMult: g.smearLenMult + (v.smearLenMult - g.smearLenMult) * t,
+                dropletMult: g.dropletMult + (v.dropletMult - g.dropletMult) * t
+            };
+        }
+
+        const t = (s - 1.0) / 1.0;
+        return {
+            key: s >= 1.5 ? SPLATTER_INTENSITY.CINEMATIC : SPLATTER_INTENSITY.VISCERAL,
+            scale: s,
+            sliceLenMult: v.sliceLenMult + (c.sliceLenMult - v.sliceLenMult) * t,
+            velocityMult: v.velocityMult + (c.velocityMult - v.velocityMult) * t,
+            smearLenMult: v.smearLenMult + (c.smearLenMult - v.smearLenMult) * t,
+            dropletMult: v.dropletMult + (c.dropletMult - v.dropletMult) * t
+        };
+    }
+
+    return { ...SCALE_PROFILES[SPLATTER_INTENSITY.VISCERAL], scale: 1.0 };
 }
 
 /**

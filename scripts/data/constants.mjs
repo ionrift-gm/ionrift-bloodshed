@@ -5,14 +5,17 @@ export const MODULE_TITLE = "Ionrift Bloodshed";
 export const SETTINGS = {
     SPLATTER_ENABLED: "splatterEnabled",
     SPLATTER_INTENSITY: "splatterIntensity",
+    MORE_BLOOD_ENABLED: "moreBloodEnabled",
     TOKEN_MARKS_ENABLED: "tokenMarksEnabled",
+    DEATH_DESATURATION_ENABLED: "deathDesaturationEnabled",
     MOVEMENT_TRAILS_ENABLED: "movementTrailsEnabled",
     TOKEN_SHAKE_ENABLED: "tokenShakeEnabled"
 };
 
 export const FLAGS = {
     NO_SPLATTER: "noSplatter",
-    SCENE_HISTORY: "history"
+    SCENE_HISTORY: "history",
+    ACTOR_WOUNDS: "tokenWounds"
 };
 
 export const SPLATTER_INTENSITY = {
@@ -61,6 +64,8 @@ export const TRAIL_STATE = {
 export const MAX_STAMPS_PER_SCENE = 1200;
 export const MAX_ACTIVE_PARTICLES = 150;
 export const MAX_HISTORY_EVENTS = 150;
+export const MAX_ACTOR_WOUNDS = 12;
+export const WORLD_TIME_DECAY_STEP_SECONDS = 7200;
 export const PARTICLE_GRAVITY = 0.24;
 export const SLICE_GROW_DURATION_MS = 220;
 export const DEDUP_WINDOW_MS = 150;

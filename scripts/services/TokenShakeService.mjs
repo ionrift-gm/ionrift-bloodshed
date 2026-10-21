@@ -250,8 +250,11 @@ export function shakeToken(targetToken, options = {}) {
     const damageRatio = options.weight === "critical"
         ? Math.max(0.55, rawDamageRatio)
         : rawDamageRatio;
-    const scaleKey = options.scaleMode || SPLATTER_INTENSITY.VISCERAL;
-    const intensityFactor = SHAKE_INTENSITY_FACTORS[scaleKey] ?? 1.0;
+    const scaleKey = options.scaleMode ?? SPLATTER_INTENSITY.VISCERAL;
+    const numScale = typeof scaleKey === "number" ? scaleKey : Number.parseFloat(scaleKey);
+    const intensityFactor = Number.isFinite(numScale)
+        ? (numScale <= 1.0 ? 0.65 + (numScale - 0.5) * 0.70 : 1.0 + (numScale - 1.0) * 0.40)
+        : (SHAKE_INTENSITY_FACTORS[scaleKey] ?? 1.0);
 
     const tokenSpan = Math.max(targetToken.w ?? 0, targetToken.h ?? 0, canvas?.grid?.size ?? 100);
     const gridScale = Math.max(1.0, tokenSpan / 100);

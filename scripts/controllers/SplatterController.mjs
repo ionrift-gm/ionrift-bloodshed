@@ -29,8 +29,23 @@ import {
     bakeHistoryBatch,
     clearDecals,
     destroySplatter,
-    shouldTokenSplatter
+    shouldTokenSplatter,
+    syncSplatterLayerElevation,
+    syncDetachedTokenOverlay
 } from "../services/SplatterService.mjs";
+import {
+    getActorWounds,
+    hasManagedActorWounds,
+    recordActorWound,
+    cleanActorWounds,
+    mopUpActorWoundsForHealing,
+    advanceWorldTimeDecay,
+    syncActorTokenOverlays,
+    syncTokenWounds,
+    syncAllSceneTokenWounds,
+    clearSceneActorsWounds,
+    resetActorWoundServiceState
+} from "../services/ActorWoundService.mjs";
 import {
     shakeToken,
     cancelTokenShake,
@@ -45,14 +60,32 @@ const _recentDamageEvents = new Map();
 /** @type {Map<string, number>} actorKey -> pre-update HP value for generic HP delta detection */
 const _preUpdateHp = new Map();
 
-/** @type {Map<string, {x: number, y: number, w: number, h: number}>} tokenId -> pre-update token center for movement trails */
+/** @type {Map<string, number>} actorKey -> last known HP value across all clients (including remote clients where preUpdateActor does not fire) */
+const _knownActorHp = new Map();
+
+/** @type {Map<string, {x: number, y: number, w: number, h: number, elevation: number, level: string|null}>} tokenId -> pre-update token center for movement trails */
 const _preMoveTokenPos = new Map();
+
+/** @type {Map<string, {x: number, y: number, w: number, h: number, elevation: number, level: string|null}>} tokenId -> last known token center across all clients */
+const _knownTokenPos = new Map();
+
+/** @type {Set<number>} History event seeds already spawned or baked on this client */
+const _appliedHistorySeeds = new Set();
+
+/** @type {Map<string, number>} tokenId -> timestamp of last local movement trail */
+const _recentTrailTokens = new Map();
 
 /** @type {number} Alternating slash parity (+1 / -1) */
 let _swingParity = 1;
 
 /** @type {Map<string, Set<Function>>} tokenId -> cancel callbacks for deferred impact strikes */
 const _pendingStrikeCancels = new Map();
+
+/** @type {Set<string>} actorKey -> active status-effect mutation lock */
+const _defeatOverlayLocks = new Set();
+
+/** @type {Map<string, Set< ReturnType<typeof setTimeout> >>} actorKey -> pending defeat overlay check timers */
+const _defeatOverlayTimers = new Map();
 
 /** @type {number} Timestamp of the most recent diceSoNiceRollComplete event */
 let _lastDiceCompleteAt = 0;
@@ -66,6 +99,21 @@ function _ensureDsnObserver() {
     });
 }
 
+function _clearDefeatOverlayTimers(actorKey = null) {
+    if (actorKey) {
+        const set = _defeatOverlayTimers.get(actorKey);
+        if (set) {
+            for (const t of set) clearTimeout(t);
+            _defeatOverlayTimers.delete(actorKey);
+        }
+        return;
+    }
+    for (const set of _defeatOverlayTimers.values()) {
+        for (const t of set) clearTimeout(t);
+    }
+    _defeatOverlayTimers.clear();
+}
+
 function _cancelPendingStrikes(tokenId = null) {
     if (tokenId) {
         const set = _pendingStrikeCancels.get(tokenId);
@@ -73,12 +121,14 @@ function _cancelPendingStrikes(tokenId = null) {
             for (const cancel of set) cancel();
             _pendingStrikeCancels.delete(tokenId);
         }
+        _clearDefeatOverlayTimers(`token:${tokenId}`);
         return;
     }
     for (const set of _pendingStrikeCancels.values()) {
         for (const cancel of set) cancel();
     }
     _pendingStrikeCancels.clear();
+    _clearDefeatOverlayTimers();
 }
 
 function _isEnabled() {
@@ -89,6 +139,16 @@ function _isEnabled() {
 function _isTokenMarksEnabled() {
     try { return getSetting(SETTINGS.TOKEN_MARKS_ENABLED) !== false; }
     catch { return true; }
+}
+
+function _isDeathDesaturationEnabled() {
+    try { return getSetting(SETTINGS.DEATH_DESATURATION_ENABLED) !== false; }
+    catch { return true; }
+}
+
+function _isMoreBloodEnabled() {
+    try { return Boolean(getSetting(SETTINGS.MORE_BLOOD_ENABLED)); }
+    catch { return false; }
 }
 
 function _isMovementTrailsEnabled() {
@@ -102,15 +162,15 @@ function _isTokenShakeEnabled() {
 }
 
 function _scaleMode() {
-    try {
-        return getSetting(SETTINGS.SPLATTER_INTENSITY) || SPLATTER_INTENSITY.VISCERAL;
-    } catch {
-        return SPLATTER_INTENSITY.VISCERAL;
-    }
+    try { return getSetting(SETTINGS.SPLATTER_INTENSITY) || SPLATTER_INTENSITY.VISCERAL; }
+    catch { return SPLATTER_INTENSITY.VISCERAL; }
 }
 
 function _intensityMultiplier() {
     const level = _scaleMode();
+    if (typeof level === "number" && Number.isFinite(level)) {
+        return Math.max(0.25, Math.min(1.5, level * 0.7));
+    }
     if (level === SPLATTER_INTENSITY.CINEMATIC || level === SPLATTER_INTENSITY.DRAMATIC) return 1.0;
     if (level === SPLATTER_INTENSITY.VISCERAL || level === SPLATTER_INTENSITY.MODERATE) return 0.7;
     return 0.4;
@@ -120,23 +180,73 @@ export class SplatterController {
     static hooks = {
         canvasReady() {
             _ensureDsnObserver();
+            _snapshotAllSceneTokens({ overwriteHp: true, overwritePos: true });
             if (!_isEnabled()) return;
+            syncSplatterLayerElevation();
             const history = canvas?.scene?.getFlag?.(MODULE_ID, FLAGS.SCENE_HISTORY);
             if (Array.isArray(history) && history.length > 0) {
+                for (const ev of history) {
+                    if (ev?.seed !== undefined) _appliedHistorySeeds.add(ev.seed);
+                }
                 bakeHistoryBatch(history, {
                     scaleMode: _scaleMode(),
-                    enableTokenMarks: _isTokenMarksEnabled()
+                    moreBlood: _isMoreBloodEnabled(),
+                    enableTokenMarks: _isTokenMarksEnabled(),
+                    shouldStampToken: (tokId) => !hasManagedActorWounds(tokId)
                 });
             }
+            syncAllSceneTokenWounds({
+                enableTokenMarks: _isTokenMarksEnabled(),
+                moreBlood: _isMoreBloodEnabled(),
+                applySceneTravelDecay: true
+            });
+            _syncAllTokensDeathDesaturation();
         },
 
         canvasTearDown() {
             _recentDamageEvents.clear();
             _preUpdateHp.clear();
+            _knownActorHp.clear();
             _preMoveTokenPos.clear();
+            _knownTokenPos.clear();
+            _appliedHistorySeeds.clear();
+            _recentTrailTokens.clear();
+            _defeatOverlayLocks.clear();
             _cancelPendingStrikes();
+            _clearAllTokensDeathDesaturation();
             clearAllTokenShakes();
+            resetActorWoundServiceState();
             destroySplatter();
+        },
+
+        drawToken(token) {
+            if (!token || token.destroyed || token._destroyed) return;
+            _snapshotTokenState(token, { overwriteHp: true, overwritePos: true });
+            _syncTokenDeathDesaturation(token);
+            if (_isEnabled()) {
+                if (hasManagedActorWounds(token)) {
+                    syncTokenWounds(token, {
+                        enableTokenMarks: _isTokenMarksEnabled(),
+                        moreBlood: _isMoreBloodEnabled()
+                    });
+                } else {
+                    syncDetachedTokenOverlay(token);
+                }
+            }
+        },
+
+        createToken(tokenDoc) {
+            if (!tokenDoc) return;
+            _snapshotTokenState(tokenDoc, { overwriteHp: true, overwritePos: true });
+            if (!_isEnabled()) return;
+            const token = tokenDoc.object ?? canvas?.tokens?.get?.(tokenDoc.id) ?? canvas?.tokens?.placeables?.find?.(t => t.id === tokenDoc.id);
+            if (token && !token.destroyed && !token._destroyed) {
+                _syncTokenDeathDesaturation(token);
+                syncTokenWounds(token, {
+                    enableTokenMarks: _isTokenMarksEnabled(),
+                    moreBlood: _isMoreBloodEnabled()
+                });
+            }
         },
 
         destroyToken(token) {
@@ -144,19 +254,36 @@ export class SplatterController {
                 _cancelPendingStrikes(token.id);
                 cancelTokenShake(token.id);
             }
+            _setTokenDeathDesaturation(token, 0);
         },
 
         deleteToken(tokenDoc) {
             const id = tokenDoc?.id ?? tokenDoc?._id;
             if (id) {
+                _preMoveTokenPos.delete(id);
+                _knownTokenPos.delete(id);
+                _recentTrailTokens.delete(id);
                 _cancelPendingStrikes(id);
                 cancelTokenShake(id);
+            }
+            if (tokenDoc?.object) {
+                _setTokenDeathDesaturation(tokenDoc.object, 0);
             }
         },
 
         "dnd5e.applyDamage"(actor, damageApplied, options) {
             if (!_isEnabled() && !_isTokenShakeEnabled()) return;
             const amount = typeof damageApplied === "number" ? damageApplied : Number(damageApplied?.total ?? 1);
+            if (amount < 0) {
+                if (_isEnabled()) {
+                    const targetToken = _findTokenForActor(actor);
+                    mopUpActorWoundsForHealing(actor, targetToken, Math.abs(amount), _readActorMaxHp(actor), {
+                        enableTokenMarks: _isTokenMarksEnabled(),
+                        moreBlood: _isMoreBloodEnabled()
+                    });
+                }
+                return;
+            }
             if (amount <= 0) return;
 
             const targetToken = _findTokenForActor(actor);
@@ -168,7 +295,21 @@ export class SplatterController {
 
             const damageType = _extractDamageType(options);
             const currentHp = _readActorHp(actor);
+            if (typeof currentHp === "number" && currentHp <= 0) {
+                _scheduleDefeatedNpcOverlayAssurance(actor, targetToken, options);
+            }
             _triggerTokenStrike(actor, targetToken, amount, currentHp, damageType, options?.attacker, options);
+        },
+
+        "dnd5e.healActor"(actor, healingApplied) {
+            if (!_isEnabled() || !actor) return;
+            const amount = typeof healingApplied === "number" ? healingApplied : Number(healingApplied?.total ?? 1);
+            if (amount <= 0) return;
+            const targetToken = _findTokenForActor(actor);
+            mopUpActorWoundsForHealing(actor, targetToken, amount, _readActorMaxHp(actor), {
+                enableTokenMarks: _isTokenMarksEnabled(),
+                moreBlood: _isMoreBloodEnabled()
+            });
         },
 
         preUpdateActor(actor, changes, options) {
@@ -178,26 +319,71 @@ export class SplatterController {
             if (typeof currentHp === "number") {
                 const targetToken = _findTokenForActor(actor);
                 const key = _actorKey(actor, targetToken);
+                _snapshotAllSceneTokens({ excludeActorKey: key });
                 _preUpdateHp.set(key, currentHp);
+                _knownActorHp.set(key, currentHp);
+                if (targetToken?.effects?.children) {
+                    targetToken._bloodshedPreHitEffects = new WeakSet(targetToken.effects.children);
+                }
                 if (options && typeof options === "object") {
                     options._bloodshedPriorHp = currentHp;
                 }
             }
         },
 
-        updateActor(actor, _changes, options) {
+        updateActor(actor, changes, options) {
             if ((!_isEnabled() && !_isTokenShakeEnabled()) || !actor?.id) return;
+
+            const flagChanges = changes?.flags?.[MODULE_ID];
+            if (flagChanges && (FLAGS.ACTOR_WOUNDS in flagChanges || `-=${FLAGS.ACTOR_WOUNDS}` in flagChanges)) {
+                syncActorTokenOverlays(actor, {
+                    enableTokenMarks: _isTokenMarksEnabled(),
+                    moreBlood: _isMoreBloodEnabled()
+                });
+            }
+
             const targetToken = _findTokenForActor(actor);
             const key = _actorKey(actor, targetToken);
-
-            const prevHp = (options && typeof options._bloodshedPriorHp === "number")
-                ? options._bloodshedPriorHp
-                : _preUpdateHp.get(key);
-            _preUpdateHp.delete(key);
-            if (typeof prevHp !== "number") return;
+            _snapshotAllSceneTokens({ excludeActorKey: key });
 
             const newHp = _readActorHp(actor);
-            if (typeof newHp !== "number" || newHp >= prevHp) return;
+            let prevHp = (options && typeof options._bloodshedPriorHp === "number")
+                ? options._bloodshedPriorHp
+                : (_preUpdateHp.get(key) ?? _knownActorHp.get(key));
+            _preUpdateHp.delete(key);
+
+            if (typeof prevHp !== "number" && typeof newHp === "number") {
+                const dmgTaken = options?.damageTaken ?? options?.ionriftDamageTaken;
+                if (typeof dmgTaken === "number" && Number.isFinite(dmgTaken) && dmgTaken !== 0) {
+                    prevHp = newHp + dmgTaken;
+                }
+            }
+            if (typeof newHp === "number") {
+                _knownActorHp.set(key, newHp);
+            }
+
+            if (targetToken && typeof newHp === "number" && newHp > 0) {
+                _syncTokenDeathDesaturation(targetToken, actor);
+                if (typeof prevHp === "number" && prevHp <= 0) {
+                    _clearDefeatedNpcOverlayOnHeal(actor, targetToken, options);
+                }
+            }
+
+            if (typeof prevHp !== "number" || typeof newHp !== "number") return;
+            if (newHp > prevHp) {
+                if (_isEnabled()) {
+                    mopUpActorWoundsForHealing(actor, targetToken, newHp - prevHp, _readActorMaxHp(actor), {
+                        enableTokenMarks: _isTokenMarksEnabled(),
+                        moreBlood: _isMoreBloodEnabled()
+                    });
+                }
+                return;
+            }
+            if (newHp === prevHp) return;
+
+            if (newHp <= 0 && prevHp > 0) {
+                _scheduleDefeatedNpcOverlayAssurance(actor, targetToken, options);
+            }
 
             if (_wasRecentlyDamaged(key)) return;
             if (!targetToken) return;
@@ -210,22 +396,44 @@ export class SplatterController {
         },
 
         preUpdateToken(tokenDoc, changes) {
-            if (!_isEnabled() || !_isMovementTrailsEnabled() || !tokenDoc?.id) return;
-            if (changes?.x === undefined && changes?.y === undefined) return;
+            if (!tokenDoc?.id) return;
+            _snapshotAllSceneTokens({ excludeTokenId: tokenDoc.id });
+            if (
+                changes?.x === undefined
+                && changes?.y === undefined
+                && changes?.level === undefined
+                && changes?.elevation === undefined
+            ) {
+                return;
+            }
 
-            const tokenObj = tokenDoc.object ?? canvas?.tokens?.get?.(tokenDoc.id) ?? canvas?.tokens?.placeables?.find?.(t => t.id === tokenDoc.id);
-            const { w, h } = _getTokenDimensions(tokenObj ?? tokenDoc);
-            const startX = (tokenDoc.x ?? tokenObj?.x ?? 0) + w / 2;
-            const startY = (tokenDoc.y ?? tokenObj?.y ?? 0) + h / 2;
-            _preMoveTokenPos.set(tokenDoc.id, { x: startX, y: startY, w, h });
+            const snap = _readTokenPosSnapshot(tokenDoc);
+            _preMoveTokenPos.set(tokenDoc.id, snap);
+            _knownTokenPos.set(tokenDoc.id, snap);
         },
 
         updateToken(tokenDoc, changes) {
-            if (!_isEnabled() || !_isMovementTrailsEnabled() || !tokenDoc?.id) return;
-            const start = _preMoveTokenPos.get(tokenDoc.id);
+            if (!tokenDoc?.id) return;
+            _snapshotAllSceneTokens({ excludeTokenId: tokenDoc.id });
+
+            const start = _preMoveTokenPos.get(tokenDoc.id) ?? _knownTokenPos.get(tokenDoc.id);
             _preMoveTokenPos.delete(tokenDoc.id);
-            if (!start) return;
+
+            const nextSnap = _readTokenPosSnapshot(tokenDoc, changes, start);
+            _knownTokenPos.set(tokenDoc.id, nextSnap);
+
+            if (!_isEnabled() || !_isMovementTrailsEnabled() || !start) return;
             if (changes?.x === undefined && changes?.y === undefined) return;
+
+            // Suppress drag smears across level transitions or teleporter jumps
+            const levelChanged = Boolean(changes?.level !== undefined && start.level && changes.level !== start.level);
+            if (levelChanged) return;
+
+            const endX = nextSnap.x;
+            const endY = nextSnap.y;
+            const dist = Math.hypot(endX - start.x, endY - start.y);
+            const maxTrailDist = (canvas?.grid?.size ?? 100) * 10;
+            if (dist < 12 || dist > maxTrailDist) return;
 
             const tokenObj = tokenDoc.object ?? canvas?.tokens?.get?.(tokenDoc.id) ?? canvas?.tokens?.placeables?.find?.(t => t.id === tokenDoc.id) ?? tokenDoc;
             if (!shouldTokenSplatter(tokenObj)) return;
@@ -234,31 +442,36 @@ export class SplatterController {
             const trailState = _resolveActorTrailState(actor);
             if (!trailState) return;
 
-            const endX = (changes.x ?? tokenDoc.x ?? 0) + start.w / 2;
-            const endY = (changes.y ?? tokenDoc.y ?? 0) + start.h / 2;
-            const dist = Math.hypot(endX - start.x, endY - start.y);
-            if (dist < 12) return;
-
             const bioKey = resolveBiologyKey(actor);
             if (bioKey === "incorporeal") return;
 
-            const seed = generateSeed();
+            const seed = _deriveTrailSeed(tokenDoc.id, start.x, start.y, endX, endY);
+            _appliedHistorySeeds.add(seed);
+            _recentTrailTokens.set(tokenDoc.id, Date.now());
+
             const tokenRadius = resolveVisualTokenRadius(tokenObj, actor, start.w, start.h);
             const includeRestPool = trailState === TRAIL_STATE.NEAR_DEATH;
+            const activeLevelId = canvas?.level?.id ?? null;
+            const tokenLevelId = nextSnap.level ?? null;
+            const isOnViewedLevel = !activeLevelId || !tokenLevelId || tokenLevelId === activeLevelId;
 
-            spawnTrailSegment({
-                points: [{ x: start.x, y: start.y }, { x: endX, y: endY }],
-                token: tokenObj,
-                actor,
-                tokenW: start.w,
-                tokenH: start.h,
-                tokenRadius,
-                biology: bioKey,
-                trailState,
-                scaleMode: _scaleMode(),
-                includeRestPool,
-                seed
-            });
+            if (isOnViewedLevel) {
+                spawnTrailSegment({
+                    points: [{ x: start.x, y: start.y }, { x: endX, y: endY }],
+                    token: tokenObj,
+                    actor,
+                    tokenW: start.w,
+                    tokenH: start.h,
+                    tokenRadius,
+                    biology: bioKey,
+                    trailState,
+                    scaleMode: _scaleMode(),
+                    moreBlood: _isMoreBloodEnabled(),
+                    includeRestPool,
+                    elevation: nextSnap.elevation,
+                    seed
+                });
+            }
 
             _appendSceneHistory({
                 k: "t",
@@ -267,6 +480,8 @@ export class SplatterController {
                 bio: bioKey,
                 tr: trailState,
                 pool: includeRestPool ? 1 : 0,
+                tokId: tokenDoc.id,
+                ...(tokenLevelId ? { lvl: tokenLevelId } : {}),
                 seed
             });
         },
@@ -276,7 +491,106 @@ export class SplatterController {
             const flagChanges = changes?.flags?.[MODULE_ID];
             if (!flagChanges) return;
             if (`-=${FLAGS.SCENE_HISTORY}` in flagChanges || flagChanges[FLAGS.SCENE_HISTORY] === null) {
+                _appliedHistorySeeds.clear();
                 clearDecals();
+                syncAllSceneTokenWounds({
+                    enableTokenMarks: _isTokenMarksEnabled(),
+                    moreBlood: _isMoreBloodEnabled()
+                });
+                return;
+            }
+            const updatedHistory = flagChanges[FLAGS.SCENE_HISTORY];
+            if (_isEnabled() && Array.isArray(updatedHistory) && updatedHistory.length > 0) {
+                _syncIncrementalSceneHistory(updatedHistory);
+            }
+        },
+
+        updateWorldTime(worldTime, dt) {
+            if (!_isEnabled()) return;
+            advanceWorldTimeDecay(worldTime, dt, {
+                enableTokenMarks: _isTokenMarksEnabled(),
+                moreBlood: _isMoreBloodEnabled()
+            });
+        },
+
+        "dnd5e.restCompleted"(actor, result, config) {
+            if (!actor) return;
+            const isLong = Boolean(result?.longRest || config?.type === "long" || result?.type === "long");
+            cleanActorWounds(actor, isLong ? "long" : "short", {
+                enableTokenMarks: _isTokenMarksEnabled(),
+                moreBlood: _isMoreBloodEnabled()
+            });
+        },
+
+        "dnd5e.longRest"(actor) {
+            if (!actor) return;
+            cleanActorWounds(actor, "long", {
+                enableTokenMarks: _isTokenMarksEnabled(),
+                moreBlood: _isMoreBloodEnabled()
+            });
+        },
+
+        "dnd5e.shortRest"(actor) {
+            if (!actor) return;
+            cleanActorWounds(actor, "short", {
+                enableTokenMarks: _isTokenMarksEnabled(),
+                moreBlood: _isMoreBloodEnabled()
+            });
+        },
+
+        "ionrift.respite.resolutionEntered"(payload) {
+            const restType = payload?.restType === "short" ? "short" : "long";
+            const opts = {
+                enableTokenMarks: _isTokenMarksEnabled(),
+                moreBlood: _isMoreBloodEnabled()
+            };
+            const partyMembers = game?.ionrift?.library?.party?.getMembers?.() ?? [];
+            const seen = new Set();
+            for (const actor of partyMembers) {
+                if (!actor?.id || seen.has(actor.id)) continue;
+                seen.add(actor.id);
+                cleanActorWounds(actor, restType, opts);
+            }
+            const placeables = canvas?.tokens?.placeables;
+            if (Array.isArray(placeables)) {
+                for (const token of placeables) {
+                    const actor = token?.actor;
+                    if (!actor?.id || seen.has(actor.id) || token?.document?.actorLink === false) continue;
+                    seen.add(actor.id);
+                    cleanActorWounds(actor, restType, opts);
+                }
+            }
+        },
+
+        "pf2e.restForTheNight"(actorOrActors) {
+            const list = Array.isArray(actorOrActors) ? actorOrActors : [actorOrActors];
+            const opts = {
+                enableTokenMarks: _isTokenMarksEnabled(),
+                moreBlood: _isMoreBloodEnabled()
+            };
+            for (const actor of list) {
+                if (actor) cleanActorWounds(actor, "long", opts);
+            }
+        },
+
+        createChatMessage(msg) {
+            if (!msg) return;
+            const rawOpts = msg.flags?.pf2e?.context?.options;
+            const optList = Array.isArray(rawOpts)
+                ? rawOpts
+                : (rawOpts instanceof Set ? [...rawOpts] : []);
+            const isTreatWounds = optList.some(o => String(o).includes("action:treat-wounds"))
+                || /\btreat\s+wounds\b/i.test(String(msg.flavor ?? ""));
+            if (!isTreatWounds) return;
+
+            const actor = msg.actor
+                ?? msg.speakerActor
+                ?? (msg.speaker?.actor ? game?.actors?.get?.(msg.speaker.actor) : null);
+            if (actor) {
+                cleanActorWounds(actor, "short", {
+                    enableTokenMarks: _isTokenMarksEnabled(),
+                    moreBlood: _isMoreBloodEnabled()
+                });
             }
         },
 
@@ -343,12 +657,518 @@ export class SplatterController {
         return _resolveAttacker(targetActor, targetToken, options);
     }
 
-    static onSettingsPreview() {}
+    static onSettingsPreview() {
+        _syncAllTokensDeathDesaturation();
+        syncAllSceneTokenWounds({
+            enableTokenMarks: _isTokenMarksEnabled(),
+            moreBlood: _isMoreBloodEnabled()
+        });
+    }
     static onSettingsClose() {}
 }
 
 const IMPACT_SETTLE_GRACE_MS = 520;
 const IMPACT_DICE_TIMEOUT_MS = 8000;
+const LETHAL_OVERLAY_HOLD_MS = 700;
+const LETHAL_OVERLAY_FADE_MS = 450;
+const DEATH_DESATURATION_AMOUNT = 0.70;
+
+function _getTokenPortraitDisplayObject(token) {
+    if (!token || token.destroyed || token._destroyed) return null;
+    if (token.mesh && !token.mesh.destroyed && !token.mesh._destroyed) return token.mesh;
+    if (token.icon && !token.icon.destroyed && !token.icon._destroyed) return token.icon;
+    return null;
+}
+
+function _isTokenDead(token, actorOverride = null) {
+    const actor = actorOverride ?? token?.actor;
+    if (actor) {
+        const hp = _readActorHp(actor);
+        if (typeof hp === "number") return hp <= 0;
+        const defeatedId = globalThis.CONFIG?.specialStatusEffects?.DEFEATED ?? "dead";
+        if (actor.statuses?.has?.(defeatedId) || actor.statuses?.has?.("dead") || actor.statuses?.has?.("defeated")) {
+            return true;
+        }
+    }
+    if (token?.combatant?.defeated === true) return true;
+    return false;
+}
+
+function _setTokenDeathDesaturation(token, amount) {
+    const target = _getTokenPortraitDisplayObject(token);
+    if (!target) return;
+
+    const clamped = Math.max(0, Math.min(1, Number(amount) || 0));
+    if (clamped <= 0.001) {
+        const existingFilter = target._bloodshedDesatFilter;
+        if (existingFilter) {
+            if (Array.isArray(target.filters)) {
+                const next = target.filters.filter(f => f !== existingFilter && !f?._bloodshedDeathDesat);
+                target.filters = next.length > 0 ? next : null;
+            }
+            delete target._bloodshedDesatFilter;
+        }
+        return;
+    }
+
+    let filter = target._bloodshedDesatFilter;
+    if (!filter) {
+        const FilterClass = globalThis.PIXI?.ColorMatrixFilter ?? globalThis.PIXI?.filters?.ColorMatrixFilter;
+        filter = FilterClass ? new FilterClass() : { matrix: new Array(20).fill(0) };
+        filter._bloodshedDeathDesat = true;
+        target._bloodshedDesatFilter = filter;
+    }
+
+    const currFilters = Array.isArray(target.filters)
+        ? target.filters
+        : (target.filters ? [target.filters] : []);
+    if (!currFilters.includes(filter)) {
+        target.filters = [...currFilters, filter];
+    }
+
+    // Rec.709 luminance blend at (1 - clamped) saturation (0.30 saturation when clamped = 0.70)
+    const s = 1 - clamped;
+    const inv = clamped;
+    const lr = 0.2126 * inv;
+    const lg = 0.7152 * inv;
+    const lb = 0.0722 * inv;
+    const m = [
+        lr + s, lg,     lb,     0, 0,
+        lr,     lg + s, lb,     0, 0,
+        lr,     lg,     lb + s, 0, 0,
+        0,      0,      0,      1, 0
+    ];
+
+    filter.desaturateAmount = clamped;
+    if (filter.matrix && typeof filter.matrix.length === "number") {
+        for (let i = 0; i < 20; i++) filter.matrix[i] = m[i];
+    } else {
+        filter.matrix = m;
+    }
+    if (filter.uniforms?.m && filter.uniforms.m !== filter.matrix) {
+        for (let i = 0; i < 20; i++) filter.uniforms.m[i] = m[i];
+    }
+}
+
+function _isAuthoritativeMutationClient() {
+    const activeGM = game?.users?.activeGM;
+    if (activeGM) return game?.user?.id === activeGM.id;
+    return Boolean(game?.user?.isGM);
+}
+
+function _isEligibleDefeatedNpc(actor, token = null) {
+    if (!actor || actor.hasPlayerOwner) return false;
+    const type = String(actor.type ?? "").toLowerCase();
+    if (!type || ["character", "pc", "player", "party", "group", "loot", "hazard", "vehicle", "familiar"].includes(type)) {
+        return false;
+    }
+    if (token && !shouldTokenSplatter(token)) return false;
+    if (game?.system?.id === "pf2e") {
+        try {
+            const deadAtZero = game.settings?.get?.("pf2e", "automation.actorsDeadAtZero");
+            if (deadAtZero === "neither" || deadAtZero === "charactersOnly") return false;
+        } catch {}
+    }
+    const maxHp = _readActorMaxHp(actor);
+    if (typeof maxHp !== "number" || maxHp <= 0) return false;
+    const hp = _readActorHp(actor);
+    if (typeof hp !== "number" || hp > 0) return false;
+    if (actor.statuses?.has?.("dying") || actor.statuses?.has?.("unconscious")) return false;
+    return true;
+}
+
+function _getDefeatedStatusEffects(actor) {
+    const defeatedId = globalThis.CONFIG?.specialStatusEffects?.DEFEATED ?? "dead";
+    const effects = actor?.effects?.contents ?? (Array.isArray(actor?.effects) ? actor.effects : []);
+    return effects.filter(e =>
+        e && !e.disabled && (
+            e.statuses?.has?.(defeatedId)
+            || e.statuses?.has?.("dead")
+            || e.statuses?.has?.("defeated")
+        )
+    );
+}
+
+function _hasDefeatedOverlay(actor, token = null) {
+    const defeatedId = globalThis.CONFIG?.specialStatusEffects?.DEFEATED ?? "dead";
+    const hasStatus = Boolean(
+        actor?.statuses?.has?.(defeatedId)
+        || actor?.statuses?.has?.("dead")
+        || actor?.statuses?.has?.("defeated")
+    );
+    if (!hasStatus) return false;
+
+    const matching = _getDefeatedStatusEffects(actor);
+    if (matching.length > 0) {
+        const hasOverlayFlag = matching.some(e =>
+            e?.getFlag?.("core", "overlay") === true || e?.flags?.core?.overlay === true
+        );
+        if (!hasOverlayFlag) return false;
+    }
+    return true;
+}
+
+async function _ensureDefeatedNpcOverlay(actor, targetToken = null) {
+    if (!_isEnabled() || !_isAuthoritativeMutationClient()) return false;
+    const resolvedToken = targetToken ?? _findTokenForActor(actor);
+    const resolvedActor = resolvedToken?.actor ?? actor;
+    if (!_isEligibleDefeatedNpc(resolvedActor, resolvedToken)) return false;
+
+    const key = _actorKey(resolvedActor, resolvedToken);
+    if (_defeatOverlayLocks.has(key)) return false;
+    _defeatOverlayLocks.add(key);
+
+    try {
+        if (!_isEligibleDefeatedNpc(resolvedActor, resolvedToken)) return false;
+        const defeatedId = globalThis.CONFIG?.specialStatusEffects?.DEFEATED ?? "dead";
+        let changed = false;
+
+        if (!_hasDefeatedOverlay(resolvedActor, resolvedToken)) {
+            const matching = _getDefeatedStatusEffects(resolvedActor);
+            const nonOverlay = matching.find(e =>
+                !(e?.getFlag?.("core", "overlay") === true || e?.flags?.core?.overlay === true)
+            );
+            if (nonOverlay && typeof nonOverlay.update === "function") {
+                await nonOverlay.update({ "flags.core.overlay": true });
+                changed = true;
+            } else if (typeof resolvedActor.toggleStatusEffect === "function") {
+                await resolvedActor.toggleStatusEffect(defeatedId, { overlay: true, active: true });
+                changed = true;
+            }
+        }
+
+        const combatant = resolvedToken?.combatant;
+        if (combatant && !combatant.defeated && typeof combatant.update === "function") {
+            await combatant.update({ defeated: true });
+            changed = true;
+        }
+
+        if (
+            resolvedToken
+            && !resolvedToken.destroyed
+            && !resolvedToken._destroyed
+            && _hasDefeatedOverlay(resolvedActor, resolvedToken)
+            && !resolvedToken.effects?.overlay
+            && typeof resolvedToken.drawEffects === "function"
+        ) {
+            await resolvedToken.drawEffects();
+        }
+
+        return changed;
+    } catch {
+        return false;
+    } finally {
+        _defeatOverlayLocks.delete(key);
+    }
+}
+
+function _scheduleDefeatedNpcOverlayAssurance(actor, targetToken = null, options = null) {
+    if (!_isEnabled() || !_isAuthoritativeMutationClient()) return;
+    const resolvedToken = targetToken ?? _findTokenForActor(actor);
+    const resolvedActor = resolvedToken?.actor ?? actor;
+    if (!_isEligibleDefeatedNpc(resolvedActor, resolvedToken)) return;
+
+    const key = _actorKey(resolvedActor, resolvedToken);
+    _clearDefeatOverlayTimers(key);
+
+    // When PF2e ActorPF2e#applyDamage is actively processing an undefeated combatant,
+    // it awaits actor.update(...) and then calls combatant.toggleDefeated(), which calls
+    // actor.toggleStatusEffect("dead", { overlay: true }) WITHOUT active: true.
+    // Waiting 260ms avoids racing PF2e's blind toggle while still guaranteeing the overlay
+    // is applied well before Bloodshed's 700ms lethal overlay hold begins fading in.
+    const pf2eWillToggle = game?.system?.id === "pf2e"
+        && options?.damageTaken !== undefined
+        && Boolean(resolvedToken?.combatant && !resolvedToken.combatant.isDefeated);
+
+    const delays = pf2eWillToggle ? [260, 620] : [40, 280, 620];
+    const timerSet = new Set();
+    _defeatOverlayTimers.set(key, timerSet);
+
+    for (const delayMs of delays) {
+        const timer = setTimeout(() => {
+            timerSet.delete(timer);
+            if (timerSet.size === 0) _defeatOverlayTimers.delete(key);
+            void _ensureDefeatedNpcOverlay(resolvedActor, resolvedToken);
+        }, delayMs);
+        timerSet.add(timer);
+    }
+}
+
+function _clearDefeatedNpcOverlayOnHeal(actor, targetToken = null, options = null) {
+    if (!_isEnabled() || !_isAuthoritativeMutationClient()) return;
+    const resolvedToken = targetToken ?? _findTokenForActor(actor);
+    const resolvedActor = resolvedToken?.actor ?? actor;
+    if (!resolvedActor || resolvedActor.hasPlayerOwner) return;
+    const type = String(resolvedActor.type ?? "").toLowerCase();
+    if (!type || ["character", "pc", "player", "party", "group", "loot", "hazard", "vehicle", "familiar"].includes(type)) {
+        return;
+    }
+
+    const key = _actorKey(resolvedActor, resolvedToken);
+    _clearDefeatOverlayTimers(key);
+
+    const pf2eWillToggle = game?.system?.id === "pf2e"
+        && typeof options?.damageTaken === "number"
+        && options.damageTaken < 0
+        && Boolean(resolvedToken?.combatant?.isDefeated);
+
+    const delayMs = pf2eWillToggle ? 260 : 40;
+    const timerSet = new Set();
+    _defeatOverlayTimers.set(key, timerSet);
+
+    const timer = setTimeout(async () => {
+        timerSet.delete(timer);
+        if (timerSet.size === 0) _defeatOverlayTimers.delete(key);
+        const hp = _readActorHp(resolvedActor);
+        if (typeof hp !== "number" || hp <= 0) return;
+        if (_defeatOverlayLocks.has(key)) return;
+
+        const defeatedId = globalThis.CONFIG?.specialStatusEffects?.DEFEATED ?? "dead";
+        const hasStatus = Boolean(
+            resolvedActor.statuses?.has?.(defeatedId)
+            || resolvedActor.statuses?.has?.("dead")
+        );
+        if (!hasStatus && !resolvedToken?.combatant?.defeated) return;
+
+        _defeatOverlayLocks.add(key);
+        try {
+            if (hasStatus && typeof resolvedActor.toggleStatusEffect === "function") {
+                await resolvedActor.toggleStatusEffect(defeatedId, { overlay: true, active: false });
+            }
+            if (resolvedToken?.combatant?.defeated && typeof resolvedToken.combatant.update === "function") {
+                await resolvedToken.combatant.update({ defeated: false });
+            }
+        } catch {} finally {
+            _defeatOverlayLocks.delete(key);
+        }
+    }, delayMs);
+    timerSet.add(timer);
+}
+
+function _syncTokenDeathDesaturation(token, actorOverride = null) {
+    if (!token || token.destroyed || token._destroyed) return;
+    if (!_isEnabled() || !shouldTokenSplatter(token)) {
+        _setTokenDeathDesaturation(token, 0);
+        return;
+    }
+    const resolvedActor = actorOverride ?? token.actor;
+    const dead = _isTokenDead(token, resolvedActor);
+    if (!dead) {
+        if (typeof token._bloodshedCancelOverlayHold === "function") {
+            token._bloodshedCancelOverlayHold();
+        }
+        _setTokenDeathDesaturation(token, 0);
+        return;
+    }
+
+    if (_isEligibleDefeatedNpc(resolvedActor, token) && !_hasDefeatedOverlay(resolvedActor, token)) {
+        _scheduleDefeatedNpcOverlayAssurance(resolvedActor, token);
+    }
+
+    if (!_isDeathDesaturationEnabled()) {
+        _setTokenDeathDesaturation(token, 0);
+        return;
+    }
+    // While an active lethal strike transition is animating desaturation, let it drive the ramp
+    if (typeof token._bloodshedCancelOverlayHold === "function") return;
+    _setTokenDeathDesaturation(token, DEATH_DESATURATION_AMOUNT);
+}
+
+function _syncAllTokensDeathDesaturation() {
+    const placeables = canvas?.tokens?.placeables;
+    if (!Array.isArray(placeables)) return;
+    for (const token of placeables) {
+        _syncTokenDeathDesaturation(token);
+    }
+}
+
+function _clearAllTokensDeathDesaturation() {
+    const placeables = canvas?.tokens?.placeables;
+    if (!Array.isArray(placeables)) return;
+    for (const token of placeables) {
+        _setTokenDeathDesaturation(token, 0);
+    }
+}
+
+function _beginLethalOverlayHold(targetToken) {
+    if (!targetToken || targetToken.destroyed || targetToken._destroyed) return null;
+
+    if (typeof targetToken._bloodshedCancelOverlayHold === "function") {
+        targetToken._bloodshedCancelOverlayHold();
+    }
+
+    const tokenId = targetToken.id;
+    const preHitSet = targetToken._bloodshedPreHitEffects instanceof WeakSet
+        ? targetToken._bloodshedPreHitEffects
+        : null;
+    targetToken._bloodshedPreHitEffects = null;
+
+    const trackedSprites = new Set();
+    let strikeStartedAt = null;
+    let fadeAssuranceChecked = false;
+    let cancelled = false;
+    let pollTimer = null;
+
+    const collectTargetSprites = () => {
+        const effects = targetToken.effects;
+        if (!effects || effects.destroyed || effects._destroyed) return;
+        const { w: tokenW } = _getTokenDimensions(targetToken);
+
+        const register = (spr) => {
+            if (!spr || spr === effects.bg || spr.destroyed || spr._destroyed) return;
+            if (!trackedSprites.has(spr)) {
+                const rawAlpha = typeof spr.alpha === "number" && spr.alpha > 0.05 ? spr.alpha : 0.8;
+                spr._bloodshedBaseAlpha = spr._bloodshedBaseAlpha ?? rawAlpha;
+                trackedSprites.add(spr);
+            }
+        };
+
+        if (effects.overlay) {
+            register(effects.overlay);
+        }
+        if (Array.isArray(effects.children)) {
+            for (const child of effects.children) {
+                if (!child || child === effects.bg) continue;
+                const isNew = preHitSet ? !preHitSet.has(child) : false;
+                const isLargeOverlay = (Number(child.width) || 0) >= tokenW * 0.45;
+                if (child === effects.overlay || isNew || isLargeOverlay) {
+                    register(child);
+                }
+            }
+        }
+    };
+
+    const applyAlphaFactor = (factor) => {
+        collectTargetSprites();
+        const clamped = Math.max(0, Math.min(1, factor));
+        for (const spr of trackedSprites) {
+            if (!spr || spr.destroyed || spr._destroyed) continue;
+            const baseAlpha = spr._bloodshedBaseAlpha ?? 0.8;
+            spr.alpha = baseAlpha * clamped;
+        }
+    };
+
+    const restoreAll = () => {
+        collectTargetSprites();
+        for (const spr of trackedSprites) {
+            if (!spr || spr.destroyed || spr._destroyed) continue;
+            spr.alpha = (typeof spr._bloodshedBaseAlpha === "number" && spr._bloodshedBaseAlpha > 0.05)
+                ? spr._bloodshedBaseAlpha
+                : 0.8;
+            delete spr._bloodshedBaseAlpha;
+        }
+        if (targetToken?.effects?.overlay && !targetToken.effects.overlay.destroyed) {
+            targetToken.effects.overlay.alpha = 0.8;
+            delete targetToken.effects.overlay._bloodshedBaseAlpha;
+        }
+        if (targetToken?.effects && !targetToken.effects.destroyed) {
+            targetToken.effects.renderable = true;
+        }
+        trackedSprites.clear();
+    };
+
+    const cleanup = () => {
+        if (pollTimer !== null) {
+            clearInterval(pollTimer);
+            pollTimer = null;
+        }
+        if (targetToken._bloodshedCancelOverlayHold === cancel) {
+            delete targetToken._bloodshedCancelOverlayHold;
+        }
+        if (tokenId) {
+            const set = _pendingStrikeCancels.get(tokenId);
+            if (set) {
+                set.delete(cancel);
+                if (set.size === 0) _pendingStrikeCancels.delete(tokenId);
+            }
+        }
+    };
+
+    const cancel = () => {
+        if (cancelled) return;
+        cancelled = true;
+        cleanup();
+        restoreAll();
+        if (targetToken && !targetToken.destroyed && !targetToken._destroyed && _isTokenDead(targetToken) && _isEnabled() && shouldTokenSplatter(targetToken)) {
+            if (_isDeathDesaturationEnabled()) {
+                _setTokenDeathDesaturation(targetToken, DEATH_DESATURATION_AMOUNT);
+            } else {
+                _setTokenDeathDesaturation(targetToken, 0);
+            }
+            if (_isEligibleDefeatedNpc(targetToken.actor, targetToken) && !_hasDefeatedOverlay(targetToken.actor, targetToken)) {
+                void _ensureDefeatedNpcOverlay(targetToken.actor, targetToken);
+            }
+        } else {
+            _setTokenDeathDesaturation(targetToken, 0);
+        }
+    };
+
+    targetToken._bloodshedCancelOverlayHold = cancel;
+    if (tokenId) {
+        let set = _pendingStrikeCancels.get(tokenId);
+        if (!set) {
+            set = new Set();
+            _pendingStrikeCancels.set(tokenId, set);
+        }
+        set.add(cancel);
+    }
+
+    applyAlphaFactor(0);
+    _setTokenDeathDesaturation(targetToken, 0);
+
+    const totalTransitionMs = LETHAL_OVERLAY_HOLD_MS + LETHAL_OVERLAY_FADE_MS;
+
+    const tick = () => {
+        if (cancelled || !targetToken || targetToken.destroyed || targetToken._destroyed) {
+            cancel();
+            return;
+        }
+        if (strikeStartedAt === null) {
+            applyAlphaFactor(0);
+            _setTokenDeathDesaturation(targetToken, 0);
+            return;
+        }
+        const elapsed = Date.now() - strikeStartedAt;
+        if (_isDeathDesaturationEnabled()) {
+            const desatProgress = Math.max(0, Math.min(1, elapsed / totalTransitionMs));
+            const desatSmooth = desatProgress * desatProgress * (3 - 2 * desatProgress);
+            _setTokenDeathDesaturation(targetToken, DEATH_DESATURATION_AMOUNT * desatSmooth);
+        } else {
+            _setTokenDeathDesaturation(targetToken, 0);
+        }
+
+        if (elapsed < LETHAL_OVERLAY_HOLD_MS) {
+            applyAlphaFactor(0);
+            return;
+        }
+        if (!fadeAssuranceChecked) {
+            fadeAssuranceChecked = true;
+            if (_isEligibleDefeatedNpc(targetToken.actor, targetToken) && !_hasDefeatedOverlay(targetToken.actor, targetToken)) {
+                void _ensureDefeatedNpcOverlay(targetToken.actor, targetToken);
+            }
+        }
+        const fadeElapsed = elapsed - LETHAL_OVERLAY_HOLD_MS;
+        if (fadeElapsed >= LETHAL_OVERLAY_FADE_MS) {
+            cancel();
+            return;
+        }
+        const t = fadeElapsed / LETHAL_OVERLAY_FADE_MS;
+        const smooth = t * t * (3 - 2 * t);
+        applyAlphaFactor(smooth);
+    };
+
+    pollTimer = setInterval(tick, 30);
+
+    return {
+        notifyStrikeExecuted() {
+            if (cancelled) return;
+            strikeStartedAt = Date.now();
+            applyAlphaFactor(0);
+            _setTokenDeathDesaturation(targetToken, 0);
+        },
+        cancel
+    };
+}
 
 function _isDiceSoNiceActive() {
     try {
@@ -402,13 +1222,13 @@ function _triggerTokenStrike(actor, targetToken, damageAmount, newHp, explicitDa
     const damageType = explicitDamageType || _extractDamageType(options, attackerToken);
     const weapon = _normalizeWeaponShape(damageType);
 
-    const seed = generateSeed();
+    const seed = _deriveStrikeSeed(actor, targetToken, damageAmount, newHp, options);
     const rng = createSeededRng(seed);
     if (typeof angle !== "number") {
         angle = rng() * Math.PI * 2;
     }
 
-    _swingParity = rng() < 0.25 ? _swingParity : (_swingParity * -1);
+    _swingParity = rng() < 0.5 ? 1 : -1;
     const swingParity = _swingParity;
     const swingTheta = rollSlashSwingTheta(rng);
 
@@ -419,6 +1239,10 @@ function _triggerTokenStrike(actor, targetToken, damageAmount, newHp, explicitDa
     const weightKey = isLethal
         ? "critical"
         : resolveHitWeight({ damageAmount, maxHp, intensity: _intensityMultiplier() }).key;
+
+    const lethalOverlayHold = (isLethal && _isEnabled() && shouldTokenSplatter(targetToken))
+        ? _beginLethalOverlayHold(targetToken)
+        : null;
 
     const strikeContext = {
         actor,
@@ -434,7 +1258,8 @@ function _triggerTokenStrike(actor, targetToken, damageAmount, newHp, explicitDa
         creatureType,
         bioKey,
         weightKey,
-        seed
+        seed,
+        lethalOverlayHold
     };
 
     if (options?._bloodshedImmediate || !_isDiceSoNiceActive()) {
@@ -567,9 +1392,11 @@ function _executeTokenStrike({
     creatureType,
     bioKey,
     weightKey,
-    seed
+    seed,
+    lethalOverlayHold
 }) {
     if (!targetToken || targetToken.destroyed || targetToken._destroyed) return;
+    lethalOverlayHold?.notifyStrikeExecuted?.();
     const center = _getTokenCenter(targetToken);
 
     if (_isTokenShakeEnabled()) {
@@ -587,31 +1414,41 @@ function _executeTokenStrike({
 
     const { w: tokenW, h: tokenH } = _getTokenDimensions(targetToken);
     const tokenRadius = resolveVisualTokenRadius(targetToken, actor, tokenW, tokenH);
+    const tokenLevelId = _resolveTokenLevelId(targetToken);
+    const tokenElevation = _resolveTokenElevation(targetToken);
+    const activeLevelId = canvas?.level?.id ?? null;
+    const isOnViewedLevel = !activeLevelId || !tokenLevelId || tokenLevelId === activeLevelId;
 
-    spawnSplatter({
-        x: center.x,
-        y: center.y,
-        tokenW,
-        tokenH,
-        tokenRadius,
-        token: targetToken,
-        tokenId: targetToken.id,
-        actor,
-        biology: bioKey,
-        angle,
-        type: damageType,
-        weapon,
-        weight: weightKey,
-        damageAmount,
-        maxHp,
-        scaleMode: _scaleMode(),
-        intensity: _intensityMultiplier(),
-        tint: resolveSplatterTint(damageType, creatureType),
-        enableTokenMarks: _isTokenMarksEnabled(),
-        swingParity,
-        swingTheta,
-        seed
-    });
+    _appliedHistorySeeds.add(seed);
+
+    if (isOnViewedLevel) {
+        spawnSplatter({
+            x: center.x,
+            y: center.y,
+            tokenW,
+            tokenH,
+            tokenRadius,
+            token: targetToken,
+            tokenId: targetToken.id,
+            actor,
+            biology: bioKey,
+            angle,
+            type: damageType,
+            weapon,
+            weight: weightKey,
+            damageAmount,
+            maxHp,
+            scaleMode: _scaleMode(),
+            moreBlood: _isMoreBloodEnabled(),
+            intensity: _intensityMultiplier(),
+            tint: resolveSplatterTint(damageType, creatureType),
+            enableTokenMarks: _isTokenMarksEnabled(),
+            swingParity,
+            swingTheta,
+            elevation: tokenElevation,
+            seed
+        });
+    }
 
     _appendSceneHistory({
         k: "s",
@@ -625,13 +1462,26 @@ function _executeTokenStrike({
         tokId: targetToken.id,
         sp: swingParity,
         st: Number(swingTheta.toFixed(3)),
+        ...(tokenLevelId ? { lvl: tokenLevelId } : {}),
+        seed
+    });
+
+    recordActorWound(actor, targetToken, {
+        a: angle,
+        w: weapon,
+        wt: weightKey,
+        bio: bioKey,
+        sp: swingParity,
+        st: swingTheta,
         seed
     });
 }
 
 function _clearSceneSplatter() {
     _cancelPendingStrikes();
+    _appliedHistorySeeds.clear();
     clearDecals();
+    clearSceneActorsWounds();
     clearAllTokenShakes();
     if (game.user?.isGM && canvas?.scene?.unsetFlag) {
         try { canvas.scene.unsetFlag(MODULE_ID, FLAGS.SCENE_HISTORY); } catch {}
@@ -643,6 +1493,9 @@ function _appendSceneHistory(eventRecord) {
     try {
         const existing = canvas.scene.getFlag(MODULE_ID, FLAGS.SCENE_HISTORY);
         const list = Array.isArray(existing) ? existing.slice() : [];
+        if (eventRecord?.seed !== undefined && list.some(e => e?.seed === eventRecord.seed)) {
+            return;
+        }
         list.push(eventRecord);
         const trimmed = list.length > MAX_HISTORY_EVENTS
             ? list.slice(list.length - MAX_HISTORY_EVENTS)
@@ -651,6 +1504,171 @@ function _appendSceneHistory(eventRecord) {
     } catch {
         /* ignore persistence errors in headless or uninitialized scenes */
     }
+}
+
+function _syncIncrementalSceneHistory(historyEvents) {
+    if (!Array.isArray(historyEvents) || !historyEvents.length) return;
+    const activeLevelId = canvas?.level?.id ?? null;
+    const now = Date.now();
+
+    for (const ev of historyEvents) {
+        if (!ev || ev.seed === undefined) continue;
+        if (_appliedHistorySeeds.has(ev.seed)) continue;
+        _appliedHistorySeeds.add(ev.seed);
+
+        if (activeLevelId && ev.lvl && ev.lvl !== activeLevelId) continue;
+
+        if (ev.k === "s") {
+            const tokKey = ev.tokId ? `token:${ev.tokId}` : null;
+            if (tokKey && (_wasRecentlyDamaged(tokKey) || _pendingStrikeCancels.has(ev.tokId))) {
+                continue;
+            }
+            const targetToken = ev.tokId
+                ? (canvas?.tokens?.get?.(ev.tokId) ?? canvas?.tokens?.placeables?.find?.(t => t.id === ev.tokId) ?? null)
+                : null;
+            const { w: tokenW, h: tokenH } = targetToken ? _getTokenDimensions(targetToken) : { w: (ev.r || 36) * 2, h: (ev.r || 36) * 2 };
+            spawnSplatter({
+                x: ev.x,
+                y: ev.y,
+                tokenW,
+                tokenH,
+                tokenRadius: ev.r || 36,
+                token: targetToken,
+                tokenId: ev.tokId,
+                actor: targetToken?.actor ?? null,
+                biology: ev.bio || "humanoid",
+                angle: typeof ev.a === "number" ? ev.a : 0,
+                type: ev.w || "slashing",
+                weapon: ev.w || "slashing",
+                weight: ev.wt || "standard",
+                scaleMode: _scaleMode(),
+                moreBlood: _isMoreBloodEnabled(),
+                intensity: _intensityMultiplier(),
+                enableTokenMarks: _isTokenMarksEnabled() && (!ev.tokId || !hasManagedActorWounds(ev.tokId)),
+                swingParity: ev.sp ?? 1,
+                swingTheta: ev.st,
+                seed: ev.seed
+            });
+        } else if (ev.k === "t" && Array.isArray(ev.pts) && ev.pts.length >= 4) {
+            if (ev.tokId) {
+                const lastTrail = _recentTrailTokens.get(ev.tokId);
+                if (lastTrail && (now - lastTrail) < DEDUP_WINDOW_MS) continue;
+            }
+            const points = [];
+            for (let i = 0; i < ev.pts.length - 1; i += 2) {
+                points.push({ x: ev.pts[i], y: ev.pts[i + 1] });
+            }
+            const targetToken = ev.tokId
+                ? (canvas?.tokens?.get?.(ev.tokId) ?? canvas?.tokens?.placeables?.find?.(t => t.id === ev.tokId) ?? null)
+                : null;
+            spawnTrailSegment({
+                points,
+                token: targetToken,
+                actor: targetToken?.actor ?? null,
+                tokenRadius: ev.r || 36,
+                biology: ev.bio || "humanoid",
+                trailState: ev.tr || TRAIL_STATE.BLOODIED,
+                scaleMode: _scaleMode(),
+                moreBlood: _isMoreBloodEnabled(),
+                includeRestPool: Boolean(ev.pool),
+                seed: ev.seed
+            });
+        }
+    }
+}
+
+function _resolveTokenLevelId(tokenOrDoc) {
+    const doc = tokenOrDoc?.document ?? tokenOrDoc;
+    const lvl = doc?.level ?? canvas?.level?.id ?? null;
+    return typeof lvl === "string" && lvl.length > 0 ? lvl : null;
+}
+
+function _resolveTokenElevation(tokenOrDoc) {
+    const doc = tokenOrDoc?.document ?? tokenOrDoc;
+    const elev = doc?.elevation ?? tokenOrDoc?.mesh?.elevation;
+    return typeof elev === "number" && Number.isFinite(elev) ? elev : null;
+}
+
+function _readTokenPosSnapshot(tokenDoc, changes = null, fallback = null) {
+    const tokenObj = tokenDoc?.object ?? canvas?.tokens?.get?.(tokenDoc?.id) ?? canvas?.tokens?.placeables?.find?.(t => t.id === tokenDoc?.id);
+    const dims = fallback ? { w: fallback.w, h: fallback.h } : _getTokenDimensions(tokenObj ?? tokenDoc);
+    const rawX = changes?.x ?? tokenDoc?.x ?? tokenObj?.x ?? 0;
+    const rawY = changes?.y ?? tokenDoc?.y ?? tokenObj?.y ?? 0;
+    const elevation = changes?.elevation ?? tokenDoc?.elevation ?? tokenObj?.document?.elevation ?? fallback?.elevation ?? 0;
+    const level = changes?.level ?? tokenDoc?.level ?? tokenObj?.document?.level ?? fallback?.level ?? null;
+    return {
+        x: rawX + dims.w / 2,
+        y: rawY + dims.h / 2,
+        w: dims.w,
+        h: dims.h,
+        elevation: typeof elevation === "number" && Number.isFinite(elevation) ? elevation : 0,
+        level: typeof level === "string" && level.length > 0 ? level : null
+    };
+}
+
+function _snapshotTokenState(tokenOrDoc, { overwriteHp = false, overwritePos = false, excludeActorKey = null, excludeTokenId = null } = {}) {
+    if (!tokenOrDoc) return;
+    const tokenDoc = tokenOrDoc.document ?? tokenOrDoc;
+    const tokenObj = tokenOrDoc.object ?? (tokenOrDoc.document ? tokenOrDoc : null);
+    const tokenId = tokenDoc?.id ?? tokenObj?.id;
+
+    if (tokenId && tokenId !== excludeTokenId && (overwritePos || !_knownTokenPos.has(tokenId))) {
+        _knownTokenPos.set(tokenId, _readTokenPosSnapshot(tokenDoc));
+    }
+
+    const actor = tokenObj?.actor ?? tokenDoc?.actor;
+    if (actor) {
+        const key = _actorKey(actor, tokenObj ?? tokenDoc);
+        if (key && key !== excludeActorKey && (overwriteHp || !_knownActorHp.has(key))) {
+            const hp = _readActorHp(actor);
+            if (typeof hp === "number") {
+                _knownActorHp.set(key, hp);
+            }
+        }
+    }
+}
+
+function _snapshotAllSceneTokens(opts = {}) {
+    const placeables = canvas?.tokens?.placeables;
+    if (!Array.isArray(placeables)) return;
+    for (const token of placeables) {
+        if (!token || token.destroyed || token._destroyed) continue;
+        _snapshotTokenState(token, opts);
+    }
+}
+
+function _deriveStrikeSeed(actor, targetToken, damageAmount, newHp, options) {
+    if (typeof options?.seed === "number" && Number.isFinite(options.seed)) {
+        return options.seed >>> 0;
+    }
+    const key = _actorKey(actor, targetToken);
+    const woundCount = getActorWounds(actor, targetToken).length;
+    const timeBucket = Math.floor(Date.now() / 5000);
+    const sig = `${key}|${Math.round(Number(damageAmount) || 0)}|${typeof newHp === "number" ? Math.round(newHp) : "x"}|${woundCount}|${timeBucket}`;
+    let hash = 2166136261;
+    for (let i = 0; i < sig.length; i++) {
+        hash ^= sig.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+    }
+    const candidate = (hash >>> 0) || 1;
+    if (!_appliedHistorySeeds.has(candidate)) {
+        return candidate;
+    }
+    return generateSeed();
+}
+
+function _deriveTrailSeed(tokenId, x1, y1, x2, y2) {
+    const sig = `${tokenId}|${Math.round(x1)},${Math.round(y1)}->${Math.round(x2)},${Math.round(y2)}`;
+    let hash = 2166136261;
+    for (let i = 0; i < sig.length; i++) {
+        hash ^= sig.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+    }
+    const candidate = (hash >>> 0) || 1;
+    if (!_appliedHistorySeeds.has(candidate)) {
+        return candidate;
+    }
+    return generateSeed();
 }
 
 function _actorKey(actor, targetToken = null) {
