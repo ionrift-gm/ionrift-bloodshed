@@ -31,7 +31,8 @@ import {
     destroySplatter,
     shouldTokenSplatter,
     syncSplatterLayerElevation,
-    syncDetachedTokenOverlay
+    syncDetachedTokenOverlay,
+    syncTokenWaterLeak
 } from "../services/SplatterService.mjs";
 import {
     getActorWounds,
@@ -200,6 +201,9 @@ export class SplatterController {
                 moreBlood: _isMoreBloodEnabled(),
                 applySceneTravelDecay: true
             });
+            for (const tok of canvas?.tokens?.placeables || []) {
+                syncTokenWaterLeak(tok);
+            }
             _syncAllTokensDeathDesaturation();
         },
 
@@ -232,6 +236,7 @@ export class SplatterController {
                 } else {
                     syncDetachedTokenOverlay(token);
                 }
+                syncTokenWaterLeak(token);
             }
         },
 
@@ -246,6 +251,7 @@ export class SplatterController {
                     enableTokenMarks: _isTokenMarksEnabled(),
                     moreBlood: _isMoreBloodEnabled()
                 });
+                syncTokenWaterLeak(token);
             }
         },
 
@@ -376,6 +382,7 @@ export class SplatterController {
                         enableTokenMarks: _isTokenMarksEnabled(),
                         moreBlood: _isMoreBloodEnabled()
                     });
+                    if (targetToken) syncTokenWaterLeak(targetToken);
                 }
                 return;
             }
@@ -422,6 +429,11 @@ export class SplatterController {
             const nextSnap = _readTokenPosSnapshot(tokenDoc, changes, start);
             _knownTokenPos.set(tokenDoc.id, nextSnap);
 
+            const tokenObj = tokenDoc.object ?? canvas?.tokens?.get?.(tokenDoc.id) ?? canvas?.tokens?.placeables?.find?.(t => t.id === tokenDoc.id) ?? tokenDoc;
+            if (_isEnabled() && (changes?.x !== undefined || changes?.y !== undefined)) {
+                syncTokenWaterLeak(tokenObj);
+            }
+
             if (!_isEnabled() || !_isMovementTrailsEnabled() || !start) return;
             if (changes?.x === undefined && changes?.y === undefined) return;
 
@@ -435,7 +447,6 @@ export class SplatterController {
             const maxTrailDist = (canvas?.grid?.size ?? 100) * 10;
             if (dist < 12 || dist > maxTrailDist) return;
 
-            const tokenObj = tokenDoc.object ?? canvas?.tokens?.get?.(tokenDoc.id) ?? canvas?.tokens?.placeables?.find?.(t => t.id === tokenDoc.id) ?? tokenDoc;
             if (!shouldTokenSplatter(tokenObj)) return;
 
             const actor = tokenObj.actor ?? tokenDoc.actor;

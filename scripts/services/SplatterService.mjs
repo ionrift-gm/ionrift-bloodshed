@@ -7,8 +7,15 @@
 import {
     MODULE_ID,
     FLAGS,
+    MAX_ACTOR_WOUNDS,
     MAX_STAMPS_PER_SCENE,
-    MAX_ACTIVE_PARTICLES
+    MAX_ACTIVE_PARTICLES,
+    MAX_ACTIVE_WATER_PLUMES,
+    MAX_ACTIVE_SHORE_RUNOFFS,
+    MAX_ACTIVE_SHORE_SEEPAGES,
+    WATER_PLUME_DURATION_MS,
+    SHORE_RUNOFF_DURATION_MS,
+    SHORE_SEEPAGE_DURATION_MS
 } from "../data/constants.mjs";
 import {
     INTANGIBLE_TYPES,
@@ -26,7 +33,14 @@ import {
     stepParticle,
     fastForwardParticle,
     enforceTokenBoundary,
-    generateTrailSegmentSpecs
+    generateTrailSegmentSpecs,
+    collectSceneWaterZones,
+    queryWaterAt,
+    syncWaterEffectFlow,
+    createWaterPlumeSpec,
+    createShoreRunoffSpec,
+    createShoreSeepageSpec,
+    createTokenWaterLeakSpec
 } from "../models/SplatterParticle.mjs";
 import {
     ensureGraphicsCompat,
@@ -35,7 +49,11 @@ import {
     drawShrapnelShardGfx,
     drawGrowingSliceGfx,
     drawTokenOverlayMarksGfx,
-    drawTokenDripGfx
+    drawTokenDripGfx,
+    drawWaterPlumeGfx,
+    drawShoreRunoffGfx,
+    drawUpperBankDryRunoffGfx,
+    drawShoreSeepageGfx
 } from "./SplatterRenderer.mjs";
 import { createSeededRng } from "../utils/prng.mjs";
 
@@ -50,6 +68,9 @@ let _decalSprite = null;
 
 /** @type {PIXI.Sprite|null} Child sprite displaying interior blood pooling over the base silhouette */
 let _poolSprite = null;
+
+/** @type {PIXI.Graphics|null} Redrawn each frame while water blood plumes or shoreline runoffs are active */
+let _waterLayer = null;
 
 /** @type {PIXI.Graphics|null} Redrawn each frame only while particles/slices are active */
 let _flightLayer = null;
@@ -69,6 +90,15 @@ const _activeSlices = [];
 /** @type {Array<Object>} Active settling & creeping portrait blood drips */
 const _activeTokenDrips = [];
 
+/** @type {Array<Object>} Active drifting & diluting in-water blood plumes */
+const _activeWaterPlumes = [];
+
+/** @type {Array<Object>} Active shoreline bank runoff rivulets & wave-lap swash erosion stains */
+const _activeShoreRunoffs = [];
+
+/** @type {Array<Object>} Persistent shoreline blood seepage connections dispersing into water */
+const _activeShoreSeepages = [];
+
 /** @type {Map<string, {rt: PIXI.RenderTexture, poolRt: PIXI.RenderTexture, sprite: PIXI.Sprite, poolSprite: PIXI.Sprite, dripGfx: PIXI.Graphics, mask: PIXI.Graphics, w: number, h: number}>} tokenId -> token overlay */
 const _tokenOverlays = new Map();
 
@@ -79,6 +109,102 @@ let _stampCount = 0;
 let _lastSwingParity = 1;
 
 let _tickerBound = false;
+
+function _enqueueWaterPlume(plume, now = _now()) {
+    if (!plume) return;
+    if (_activeWaterPlumes.length >= MAX_ACTIVE_WATER_PLUMES) {
+        _activeWaterPlumes.shift();
+    }
+    const delayMs = Math.max(0, plume.delayMs || 0);
+    const durationMs = Math.max(1000, plume.durationMs || WATER_PLUME_DURATION_MS);
+    _activeWaterPlumes.push({
+        ...plume,
+        startTime: now + delayMs,
+        durationMs,
+        frame: -Math.round(delayMs / 16.67),
+        maxFrames: Math.max(24, Math.round(durationMs / 16.67)),
+        currentProgress: 0
+    });
+}
+
+function _enqueueShoreSeepage(seepage, now = _now()) {
+    if (!seepage || typeof seepage.shoreX !== "number" || typeof seepage.shoreY !== "number") return;
+
+    if (seepage.isTokenLeak && seepage.tokenId) {
+        for (let i = 0; i < _activeShoreSeepages.length; i++) {
+            const ex = _activeShoreSeepages[i];
+            if (ex.isTokenLeak && ex.tokenId === seepage.tokenId) {
+                ex.x = seepage.x ?? seepage.shoreX;
+                ex.y = seepage.y ?? seepage.shoreY;
+                ex.shoreX = ex.x;
+                ex.shoreY = ex.y;
+                ex.bankX = ex.x;
+                ex.bankY = ex.y;
+                ex.damageSeverity = seepage.damageSeverity ?? ex.damageSeverity ?? 0.45;
+                ex.radius = seepage.radius ?? ex.radius;
+                ex.reachPx = seepage.reachPx ?? ex.reachPx;
+                ex.wisps = seepage.wisps ?? ex.wisps;
+                ex.driftX = seepage.driftX ?? ex.driftX;
+                ex.driftY = seepage.driftY ?? ex.driftY;
+                ex.fadeMultiplier = 1.0;
+                ex.startTime = now;
+                return;
+            }
+        }
+    } else {
+        // Merge with any existing shoreline seepage connection within 42px so nearby shoreline hits
+        // group and amalgamate into a shared pool rather than stacking parallel lines
+        for (let i = 0; i < _activeShoreSeepages.length; i++) {
+            const ex = _activeShoreSeepages[i];
+            if (ex.isTokenLeak) continue;
+            if (Math.hypot(ex.shoreX - seepage.shoreX, ex.shoreY - seepage.shoreY) <= 42) {
+                ex.shoreX = ex.shoreX * 0.65 + seepage.shoreX * 0.35;
+                ex.shoreY = ex.shoreY * 0.65 + seepage.shoreY * 0.35;
+                ex.bankX = ex.shoreX - (ex.shoreNormalX ?? 1) * 2.0;
+                ex.bankY = ex.shoreY - (ex.shoreNormalY ?? 0) * 2.0;
+                ex.radius = Math.min(12.0, Math.max(ex.radius || 3.5, (seepage.radius || 3.5) + 0.85));
+                ex.startTime = now;
+                return;
+            }
+        }
+    }
+
+    if (_activeShoreSeepages.length >= MAX_ACTIVE_SHORE_SEEPAGES) {
+        _activeShoreSeepages.shift();
+    }
+    const delayMs = Math.max(0, seepage.delayMs || 0);
+    const durationMs = Math.max(5000, seepage.durationMs || SHORE_SEEPAGE_DURATION_MS);
+    _activeShoreSeepages.push({
+        ...seepage,
+        startTime: now + delayMs,
+        durationMs,
+        frame: -Math.round(delayMs / 16.67),
+        maxFrames: Math.max(120, Math.round(durationMs / 16.67)),
+        currentProgress: 0,
+        elapsedMs: 0
+    });
+}
+
+function _enqueueShoreRunoff(runoff, now = _now()) {
+    if (!runoff) return;
+    if (_activeShoreRunoffs.length >= MAX_ACTIVE_SHORE_RUNOFFS) {
+        _activeShoreRunoffs.shift();
+    }
+    const delayMs = Math.max(0, runoff.delayMs || 0);
+    const durationMs = Math.max(1000, runoff.durationMs || SHORE_RUNOFF_DURATION_MS);
+    _activeShoreRunoffs.push({
+        ...runoff,
+        dryBankBaked: false,
+        startTime: now + delayMs,
+        durationMs,
+        frame: -Math.round(delayMs / 16.67),
+        maxFrames: Math.max(24, Math.round(durationMs / 16.67)),
+        currentProgress: 0
+    });
+    if (runoff.seepageSpec) {
+        _enqueueShoreSeepage(runoff.seepageSpec, now);
+    }
+}
 
 /**
  * Resolve the floor elevation of the currently viewed scene level.
@@ -117,6 +243,10 @@ export function syncSplatterLayerElevation(explicitElevation = null, tokenElevat
     let changed = false;
     if (_decalSprite && _decalSprite.elevation !== floorElev) {
         _decalSprite.elevation = floorElev;
+        changed = true;
+    }
+    if (_waterLayer && _waterLayer.elevation !== floorElev) {
+        _waterLayer.elevation = floorElev;
         changed = true;
     }
     if (_flightLayer && _flightLayer.elevation !== flightElev) {
@@ -252,7 +382,10 @@ export function spawnSplatter(opts) {
             palette,
             swingParity,
             swingTheta,
-            moreBlood
+            moreBlood,
+            elevation: tokElev,
+            walls: opts.walls,
+            waterZones: opts.waterZones
         }, rng);
 
         const now = _now();
@@ -291,6 +424,24 @@ export function spawnSplatter(opts) {
                 maxFrames: Math.max(6, Math.round(durationMs / 16.67))
             });
         }
+
+        if (Array.isArray(floorSpecs.waterPlumes)) {
+            for (const pl of floorSpecs.waterPlumes) {
+                _enqueueWaterPlume(pl, now);
+            }
+        }
+
+        if (Array.isArray(floorSpecs.shoreRunoffs)) {
+            for (const ro of floorSpecs.shoreRunoffs) {
+                _enqueueShoreRunoff(ro, now);
+            }
+        }
+
+        if (Array.isArray(floorSpecs.shoreSeepages)) {
+            for (const sp of floorSpecs.shoreSeepages) {
+                _enqueueShoreSeepage(sp, now);
+            }
+        }
     }
 
     // 3. Ballistic Droplet Spray (Fluid) or Bouncing Shrapnel Debris (Construct / Skeleton)
@@ -300,6 +451,7 @@ export function spawnSplatter(opts) {
     if (maxCount > 0) {
         const burst = createSplatterBurstParticles({
             ...opts,
+            elevation: tokElev,
             weapon,
             tokenRadius,
             angle,
@@ -316,7 +468,19 @@ export function spawnSplatter(opts) {
         }
     }
 
-    if ((_activeParticles.length > 0 || _activeSlices.length > 0 || _activeTokenDrips.length > 0) && !_tickerBound) {
+    if (opts.token || opts.tokenId) {
+        syncTokenWaterLeak(opts.token ?? opts.tokenId, opts.waterZones);
+    }
+
+    if (
+        (_activeParticles.length > 0
+            || _activeSlices.length > 0
+            || _activeTokenDrips.length > 0
+            || _activeWaterPlumes.length > 0
+            || _activeShoreRunoffs.length > 0
+            || _activeShoreSeepages.length > 0)
+        && !_tickerBound
+    ) {
         _bindTicker();
     }
 }
@@ -357,7 +521,10 @@ export function spawnTrailSegment(opts) {
         palette,
         scaleCfg,
         moreBlood: Boolean(opts.moreBlood),
-        includeRestPool: Boolean(opts.includeRestPool)
+        includeRestPool: Boolean(opts.includeRestPool),
+        elevation: tokElev,
+        walls: opts.walls,
+        waterZones: opts.waterZones
     }, rng);
 
     _bakeImmediateSpecs(trailSpecs, rng);
@@ -372,7 +539,35 @@ export function spawnTrailSegment(opts) {
         });
     }
 
-    if (_activeSlices.length > 0 && !_tickerBound) {
+    if (Array.isArray(trailSpecs.waterPlumes)) {
+        for (const pl of trailSpecs.waterPlumes) {
+            _enqueueWaterPlume(pl, now);
+        }
+    }
+
+    if (Array.isArray(trailSpecs.shoreRunoffs)) {
+        for (const ro of trailSpecs.shoreRunoffs) {
+            _enqueueShoreRunoff(ro, now);
+        }
+    }
+
+    if (Array.isArray(trailSpecs.shoreSeepages)) {
+        for (const sp of trailSpecs.shoreSeepages) {
+            _enqueueShoreSeepage(sp, now);
+        }
+    }
+
+    if (opts.token || opts.tokenId) {
+        syncTokenWaterLeak(opts.token ?? opts.tokenId, opts.waterZones);
+    }
+
+    if (
+        (_activeSlices.length > 0
+            || _activeWaterPlumes.length > 0
+            || _activeShoreRunoffs.length > 0
+            || _activeShoreSeepages.length > 0)
+        && !_tickerBound
+    ) {
         _bindTicker();
     }
 }
@@ -463,6 +658,21 @@ export function bakeHistoryBatch(events, options = {}) {
                     _stampCount++;
                     drawn++;
                 }
+                if (Array.isArray(floorSpecs.shoreRunoffs)) {
+                    for (const ro of floorSpecs.shoreRunoffs) {
+                        const dryStrokes = drawUpperBankDryRunoffGfx(batchGfx, ro, _rtOrigin.x, _rtOrigin.y);
+                        if (dryStrokes > 0) {
+                            _stampCount += dryStrokes;
+                            drawn += dryStrokes;
+                        }
+                    }
+                }
+                if (Array.isArray(floorSpecs.shoreSeepages)) {
+                    const now = _now();
+                    for (const sp of floorSpecs.shoreSeepages) {
+                        _enqueueShoreSeepage({ ...sp, delayMs: 0 }, now);
+                    }
+                }
             }
 
             const remaining = Math.max(0, MAX_STAMPS_PER_SCENE - _stampCount);
@@ -482,6 +692,7 @@ export function bakeHistoryBatch(events, options = {}) {
 
             for (const p of burst) {
                 fastForwardParticle(p, rng);
+                if (!p.isShrapnel && (p.landedInWater || (p.landedInSwash && (p.waterQuery?.signedDist ?? 0) >= -6.5))) continue;
                 _drawLandedParticleToGfx(batchGfx, p, rng);
                 _stampCount++;
                 drawn++;
@@ -507,6 +718,21 @@ export function bakeHistoryBatch(events, options = {}) {
                 _stampCount++;
                 drawn++;
             }
+            if (Array.isArray(trailSpecs.shoreRunoffs)) {
+                for (const ro of trailSpecs.shoreRunoffs) {
+                    const dryStrokes = drawUpperBankDryRunoffGfx(batchGfx, ro, _rtOrigin.x, _rtOrigin.y);
+                    if (dryStrokes > 0) {
+                        _stampCount += dryStrokes;
+                        drawn += dryStrokes;
+                    }
+                }
+            }
+            if (Array.isArray(trailSpecs.shoreSeepages)) {
+                const now = _now();
+                for (const sp of trailSpecs.shoreSeepages) {
+                    _enqueueShoreSeepage({ ...sp, delayMs: 0 }, now);
+                }
+            }
         }
     }
 
@@ -518,6 +744,10 @@ export function bakeHistoryBatch(events, options = {}) {
     }
     batchPoolGfx.destroy();
     batchGfx.destroy();
+
+    if (_activeShoreSeepages.length > 0 && !_tickerBound) {
+        _bindTicker();
+    }
 }
 
 /**
@@ -538,8 +768,42 @@ export function stampTokenOverlay(opts) {
 
     const seed = opts.seed;
     const wtKey = opts.weightCfg?.key ?? opts.weight ?? "standard";
+    if (seed !== undefined && seed !== null && entry.stampedSeeds.has(seed)) {
+        return;
+    }
+
+    if (!opts._isRestamp && entry.stampedSpecs.length >= MAX_ACTOR_WOUNDS) {
+        const kept = entry.stampedSpecs.slice(-(MAX_ACTOR_WOUNDS - 1));
+        for (let i = _activeTokenDrips.length - 1; i >= 0; i--) {
+            if (_activeTokenDrips[i]?.tokenId === token.id) {
+                _activeTokenDrips.splice(i, 1);
+            }
+        }
+        entry.dripGfx?.clear?.();
+        const clearGfx = new PIXI.Graphics();
+        _renderToTexture(canvas.app.renderer, clearGfx, entry.rt, true);
+        if (entry.poolRt) {
+            _renderToTexture(canvas.app.renderer, clearGfx, entry.poolRt, true);
+        }
+        clearGfx.destroy();
+        entry.stampedSeeds.clear();
+        entry.stampedKeys.clear();
+        entry.stampedSpecs.length = 0;
+        entry.woundCenters = [];
+
+        for (const s of kept) {
+            stampTokenOverlay({
+                ...s,
+                token,
+                tokenId: token.id,
+                animateDrips: false,
+                _isRestamp: true,
+                rng: createSeededRng(s.seed)
+            });
+        }
+    }
+
     if (seed !== undefined && seed !== null) {
-        if (entry.stampedSeeds.has(seed)) return;
         entry.stampedSeeds.add(seed);
         entry.stampedKeys.add(`${seed}:${wtKey}`);
     }
@@ -588,6 +852,10 @@ export function stampTokenOverlay(opts) {
     poolGfx.destroy();
     gfx.destroy();
 
+    if (!opts._isHealMopUp) {
+        entry.healedResidual = false;
+    }
+
     if (animateDrips && tokenDrips?.length) {
         const now = _now();
         for (const drip of tokenDrips) {
@@ -604,6 +872,10 @@ export function stampTokenOverlay(opts) {
             });
         }
         _bindTicker();
+    }
+
+    if (!opts._isRestamp) {
+        syncTokenWaterLeak(token, opts.waterZones);
     }
 }
 
@@ -641,9 +913,13 @@ export function mopUpTokenOverlayMarks(token, maxToRemove = 2) {
             token,
             tokenId: token.id,
             animateDrips: false,
+            _isHealMopUp: true,
             rng: createSeededRng(s.seed)
         });
     }
+    const nextEntry = _tokenOverlays.get(token.id);
+    if (nextEntry) nextEntry.healedResidual = true;
+    syncTokenWaterLeak(token);
 }
 
 /**
@@ -657,6 +933,11 @@ export function clearTokenOverlay(tokenOrId) {
     for (let i = _activeTokenDrips.length - 1; i >= 0; i--) {
         if (_activeTokenDrips[i]?.tokenId === tokenId) {
             _activeTokenDrips.splice(i, 1);
+        }
+    }
+    for (let i = _activeShoreSeepages.length - 1; i >= 0; i--) {
+        if (_activeShoreSeepages[i]?.isTokenLeak && _activeShoreSeepages[i]?.tokenId === tokenId) {
+            _activeShoreSeepages.splice(i, 1);
         }
     }
 
@@ -677,6 +958,131 @@ export function clearTokenOverlay(tokenOrId) {
 }
 
 /**
+ * Resolve how severely damaged a token currently is (`0.0` = undamaged, `1.0` = critically wounded),
+ * combining Actor HP deficit and stamped token wound marks.
+ * @param {Token|TokenDocument} token
+ * @returns {number}
+ */
+export function resolveTokenDamageSeverity(token) {
+    if (!token || !shouldTokenSplatter(token)) return 0;
+    const actor = token.actor ?? token.document?.actor ?? null;
+    const bioKey = resolveBiologyKey(actor);
+    if (bioKey === "incorporeal") return 0;
+    const palette = resolvePalette(bioKey);
+    if (palette?.material === "dry") return 0;
+
+    let hpMissingRatio = 0;
+    let hasValidHp = false;
+    const hpObj = actor?.system?.attributes?.hp
+        ?? actor?.system?.hp
+        ?? actor?.system?.resources?.hp
+        ?? null;
+    if (hpObj && typeof hpObj.value === "number" && typeof hpObj.max === "number" && hpObj.max > 0) {
+        hasValidHp = true;
+        if (hpObj.value < hpObj.max) {
+            hpMissingRatio = Math.max(0, Math.min(1, (hpObj.max - Math.max(0, hpObj.value)) / hpObj.max));
+        }
+    }
+
+    // When the actor has a valid HP pool, active bleeding is strictly driven by missing HP:
+    // at full health (e.g. 15/15), any remaining token blood mark is dried/residual and does not actively bleed
+    if (hasValidHp) {
+        if (hpMissingRatio <= 0) return 0;
+        return hpMissingRatio;
+    }
+
+    const tokenId = token.id ?? token.document?.id ?? null;
+    const entry = tokenId ? _tokenOverlays.get(tokenId) : null;
+    if (entry?.healedResidual) return 0;
+
+    let woundScore = 0;
+    if (entry && Array.isArray(entry.stampedSpecs) && entry.stampedSpecs.length > 0) {
+        const wtScores = { graze: 0.16, standard: 0.28, heavy: 0.46, critical: 0.68 };
+        for (const spec of entry.stampedSpecs) {
+            const k = spec.weightCfg?.key ?? "standard";
+            woundScore += (wtScores[k] ?? 0.28);
+        }
+        woundScore = Math.min(1.0, woundScore);
+    }
+
+    return woundScore;
+}
+
+/**
+ * Synchronize a damaged token's continuous in-water blood leak (proportional to its damage severity).
+ * Starts or updates the water leak when the damaged token is standing in water, or fades it out
+ * when the token leaves water or is healed to full.
+ * @param {Token|TokenDocument|string} tokenOrId
+ * @param {Array<Object>|null} [explicitWaterZones=null]
+ */
+export function syncTokenWaterLeak(tokenOrId, explicitWaterZones = null) {
+    const token = typeof tokenOrId === "string"
+        ? (canvas?.tokens?.get?.(tokenOrId) ?? canvas?.tokens?.placeables?.find?.(t => t.id === tokenOrId) ?? null)
+        : (tokenOrId?.object ?? tokenOrId);
+    const tokenId = token?.id ?? token?.document?.id ?? (typeof tokenOrId === "string" ? tokenOrId : null);
+    if (!tokenId) return;
+
+    if (!token || token.destroyed || token._destroyed) {
+        for (let i = _activeShoreSeepages.length - 1; i >= 0; i--) {
+            if (_activeShoreSeepages[i]?.isTokenLeak && _activeShoreSeepages[i]?.tokenId === tokenId) {
+                _activeShoreSeepages.splice(i, 1);
+            }
+        }
+        return;
+    }
+
+    const severity = resolveTokenDamageSeverity(token);
+    const doc = token.document ?? token;
+    const gridSize = canvas?.grid?.size ?? 100;
+    const w = token.w ?? token.bounds?.width ?? ((doc?.width ?? 1) * gridSize);
+    const h = token.h ?? token.bounds?.height ?? ((doc?.height ?? 1) * gridSize);
+    const rawX = typeof doc?.x === "number" ? doc.x : (typeof token.x === "number" ? token.x : null);
+    const rawY = typeof doc?.y === "number" ? doc.y : (typeof token.y === "number" ? token.y : null);
+    const cx = rawX !== null ? (rawX + w / 2) : (token.center?.x ?? 0);
+    const cy = rawY !== null ? (rawY + h / 2) : (token.center?.y ?? 0);
+
+    const zones = Array.isArray(explicitWaterZones) ? explicitWaterZones : collectSceneWaterZones();
+    const wq = zones.length > 0 ? queryWaterAt(cx, cy, zones) : null;
+    const tokenRadius = resolveVisualTokenRadius(token, token.actor ?? doc?.actor, w, h);
+    const inWaterOrEdge = Boolean(wq && (wq.inWater || wq.signedDist >= -tokenRadius * 0.45));
+
+    if (!inWaterOrEdge || severity <= 0.05) {
+        for (let i = _activeShoreSeepages.length - 1; i >= 0; i--) {
+            const ex = _activeShoreSeepages[i];
+            if (ex?.isTokenLeak && ex.tokenId === tokenId) {
+                ex.fadingOut = true;
+            }
+        }
+        return;
+    }
+
+    const actor = token.actor ?? doc?.actor ?? null;
+    const palette = resolvePalette(resolveBiologyKey(actor));
+    const seedNum = Array.from(String(tokenId)).reduce((acc, ch) => ((acc * 31 + ch.charCodeAt(0)) % 2147483646), 73);
+    const leakSpec = createTokenWaterLeakSpec({
+        tokenId,
+        x: cx,
+        y: cy,
+        tokenRadius,
+        damageSeverity: severity,
+        palette,
+        waterQuery: wq,
+        delayMs: 0
+    }, createSeededRng(seedNum));
+
+    if (leakSpec) {
+        if (!_renderTexture || !_waterLayer || _waterLayer.destroyed) {
+            _initLayers();
+        }
+        leakSpec.fadingOut = false;
+        _enqueueShoreSeepage(leakSpec, _now());
+        if (_activeShoreSeepages.length > 0 && !_tickerBound) {
+            _bindTicker();
+        }
+    }
+}
+
+/**
  * Return the set of stamped `${seed}:${wt}` keys currently rendered on a token's overlay.
  * @param {Token|string} tokenOrId
  * @returns {Set<string>|null}
@@ -694,6 +1100,11 @@ export function getTokenOverlayStampKeys(tokenOrId) {
  */
 export function clearTokenMarks() {
     _activeTokenDrips.length = 0;
+    for (let i = _activeShoreSeepages.length - 1; i >= 0; i--) {
+        if (_activeShoreSeepages[i]?.isTokenLeak) {
+            _activeShoreSeepages.splice(i, 1);
+        }
+    }
     for (const [, entry] of _tokenOverlays) {
         entry.dripGfx?.clear?.();
         entry.dripGfx?.parent?.removeChild?.(entry.dripGfx);
@@ -717,6 +1128,10 @@ export function clearDecals() {
     _activeParticles.length = 0;
     _activeSlices.length = 0;
     _activeTokenDrips.length = 0;
+    _activeWaterPlumes.length = 0;
+    _activeShoreRunoffs.length = 0;
+    _activeShoreSeepages.length = 0;
+    if (_waterLayer) _waterLayer.clear();
     if (_flightPoolLayer) _flightPoolLayer.clear();
     if (_flightLayer) _flightLayer.clear();
     if (_renderTexture && canvas?.app?.renderer) {
@@ -738,8 +1153,17 @@ export function destroySplatter() {
     _activeParticles.length = 0;
     _activeSlices.length = 0;
     _activeTokenDrips.length = 0;
+    _activeWaterPlumes.length = 0;
+    _activeShoreRunoffs.length = 0;
+    _activeShoreSeepages.length = 0;
     _stampCount = 0;
     clearTokenMarks();
+    if (_waterLayer) {
+        _waterLayer.clear();
+        _waterLayer.parent?.removeChild?.(_waterLayer);
+        _waterLayer.destroy();
+        _waterLayer = null;
+    }
     if (_flightPoolLayer) {
         _flightPoolLayer.clear();
         _flightPoolLayer.parent?.removeChild?.(_flightPoolLayer);
@@ -787,6 +1211,38 @@ export function getActiveParticleCount() {
     return _activeParticles.length;
 }
 
+/**
+ * @returns {number} Active drifting in-water blood plume count
+ */
+export function getActiveWaterPlumeCount() {
+    return _activeWaterPlumes.length;
+}
+
+/**
+ * @returns {number} Active shoreline bank runoff & swash erosion count
+ */
+export function getActiveShoreRunoffCount() {
+    return _activeShoreRunoffs.length;
+}
+
+/**
+ * @returns {number} Active persistent shoreline blood seepage connection count
+ */
+export function getActiveShoreSeepageCount() {
+    return _activeShoreSeepages.length;
+}
+
+/**
+ * @returns {number} Active damaged-token in-water blood leak count
+ */
+export function getActiveTokenWaterLeakCount() {
+    let count = 0;
+    for (const sp of _activeShoreSeepages) {
+        if (sp?.isTokenLeak) count++;
+    }
+    return count;
+}
+
 // ---- Internal Ticker & Single-Draw-Call Baking --------------------------------
 
 let _lastTickTime = 0;
@@ -810,7 +1266,15 @@ function _unbindTicker() {
 }
 
 function _tick() {
-    if (!_activeParticles.length && !_activeSlices.length && !_activeTokenDrips.length) {
+    if (
+        !_activeParticles.length
+        && !_activeSlices.length
+        && !_activeTokenDrips.length
+        && !_activeWaterPlumes.length
+        && !_activeShoreRunoffs.length
+        && !_activeShoreSeepages.length
+    ) {
+        if (_waterLayer) _waterLayer.clear();
         if (_flightPoolLayer) _flightPoolLayer.clear();
         if (_flightLayer) _flightLayer.clear();
         _unbindTicker();
@@ -857,12 +1321,168 @@ function _tick() {
         _stepTokenDrips(now, dtScale, elapsedMs);
     }
 
+    if (_activeWaterPlumes.length > 0 || _activeShoreRunoffs.length > 0 || _activeShoreSeepages.length > 0) {
+        _stepWaterAndShoreEffects(now, dtScale, elapsedMs);
+    } else if (_waterLayer) {
+        _waterLayer.clear();
+    }
+
     _renderFlightLayer();
 
-    if (!_activeParticles.length && !_activeSlices.length && !_activeTokenDrips.length) {
+    if (
+        !_activeParticles.length
+        && !_activeSlices.length
+        && !_activeTokenDrips.length
+        && !_activeWaterPlumes.length
+        && !_activeShoreRunoffs.length
+        && !_activeShoreSeepages.length
+    ) {
+        if (_waterLayer) _waterLayer.clear();
         if (_flightPoolLayer) _flightPoolLayer.clear();
         if (_flightLayer) _flightLayer.clear();
         _unbindTicker();
+    }
+}
+
+function _stepWaterAndShoreEffects(now, dtScale = 1.0, elapsedMs = 0) {
+    const dryReadyRunoffs = [];
+
+    for (let i = _activeWaterPlumes.length - 1; i >= 0; i--) {
+        const pl = _activeWaterPlumes[i];
+        syncWaterEffectFlow(pl);
+        pl.frame = (pl.frame ?? 0) + dtScale;
+        const timeProgress = (now - pl.startTime) / pl.durationMs;
+        const frameProgress = pl.frame / (pl.maxFrames || 2400);
+        const progress = elapsedMs >= 1.5 ? timeProgress : Math.max(timeProgress, frameProgress);
+        pl.currentProgress = progress;
+
+        if (progress >= 1.0) {
+            _activeWaterPlumes.splice(i, 1);
+        }
+    }
+
+    for (let i = _activeShoreRunoffs.length - 1; i >= 0; i--) {
+        const ro = _activeShoreRunoffs[i];
+        syncWaterEffectFlow(ro);
+        ro.frame = (ro.frame ?? 0) + dtScale;
+        const timeProgress = (now - ro.startTime) / ro.durationMs;
+        const frameProgress = ro.frame / (ro.maxFrames || 2160);
+        const progress = elapsedMs >= 1.5 ? timeProgress : Math.max(timeProgress, frameProgress);
+        ro.currentProgress = progress;
+
+        if (!ro.dryBankBaked && progress >= 0.16) {
+            ro.dryBankBaked = true;
+            if (Array.isArray(ro.rivulets) && ro.rivulets.some(r => Array.isArray(r.dryPts) && r.dryPts.length >= 2)) {
+                dryReadyRunoffs.push(ro);
+            }
+        }
+
+        if (progress >= 1.0) {
+            _activeShoreRunoffs.splice(i, 1);
+        }
+    }
+
+    for (let i = _activeShoreSeepages.length - 1; i >= 0; i--) {
+        const sp = _activeShoreSeepages[i];
+        if (sp.isTokenLeak && sp.tokenId) {
+            const liveTok = canvas?.tokens?.get?.(sp.tokenId)
+                ?? canvas?.tokens?.placeables?.find?.(t => t.id === sp.tokenId)
+                ?? null;
+            if (!liveTok || liveTok.destroyed || liveTok._destroyed) {
+                _activeShoreSeepages.splice(i, 1);
+                continue;
+            }
+            const doc = liveTok.document ?? liveTok;
+            const gridSize = canvas?.grid?.size ?? 100;
+            const w = liveTok.w ?? liveTok.bounds?.width ?? ((doc?.width ?? 1) * gridSize);
+            const h = liveTok.h ?? liveTok.bounds?.height ?? ((doc?.height ?? 1) * gridSize);
+            const rawX = typeof liveTok.x === "number" ? liveTok.x : (typeof doc?.x === "number" ? doc.x : null);
+            const rawY = typeof liveTok.y === "number" ? liveTok.y : (typeof doc?.y === "number" ? doc.y : null);
+            const cx = rawX !== null ? (rawX + w / 2) : (liveTok.center?.x ?? 0);
+            const cy = rawY !== null ? (rawY + h / 2) : (liveTok.center?.y ?? 0);
+            sp.x = cx;
+            sp.y = cy;
+            sp.shoreX = cx;
+            sp.shoreY = cy;
+            sp.bankX = cx;
+            sp.bankY = cy;
+
+            const liveSeverity = resolveTokenDamageSeverity(liveTok);
+            if (liveSeverity <= 0.02) {
+                sp.fadingOut = true;
+            } else {
+                sp.damageSeverity = liveSeverity;
+            }
+
+            if (sp.fadingOut) {
+                sp.fadeMultiplier = Math.max(0, (sp.fadeMultiplier ?? 1.0) - 0.025 * dtScale);
+                if (sp.fadeMultiplier <= 0.01) {
+                    _activeShoreSeepages.splice(i, 1);
+                    continue;
+                }
+            } else {
+                sp.fadeMultiplier = Math.min(1.0, (sp.fadeMultiplier ?? 1.0) + 0.04 * dtScale);
+            }
+        }
+        syncWaterEffectFlow(sp);
+        sp.frame = (sp.frame ?? 0) + dtScale;
+        const timeProgress = (now - sp.startTime) / sp.durationMs;
+        const frameProgress = sp.frame / (sp.maxFrames || 14400);
+        const progress = elapsedMs >= 1.5 ? timeProgress : Math.max(timeProgress, frameProgress);
+        sp.currentProgress = progress;
+        sp.elapsedMs = Math.max(0, progress * (sp.durationMs || SHORE_SEEPAGE_DURATION_MS));
+
+        if (progress >= 1.0) {
+            _activeShoreSeepages.splice(i, 1);
+        }
+    }
+
+    if (dryReadyRunoffs.length > 0 && _renderTexture && canvas?.app?.renderer && _stampCount < MAX_STAMPS_PER_SCENE) {
+        const gfx = new PIXI.Graphics();
+        const poolGfx = new PIXI.Graphics();
+        gfx._poolGfx = poolGfx;
+        let drawn = 0;
+        for (const ro of dryReadyRunoffs) {
+            const c = drawUpperBankDryRunoffGfx(gfx, ro, _rtOrigin.x, _rtOrigin.y);
+            if (c > 0) {
+                _stampCount += c;
+                drawn += c;
+            }
+        }
+        if (drawn > 0) {
+            _renderToTexture(canvas.app.renderer, gfx, _renderTexture, false);
+            if (_poolRenderTexture) {
+                _renderToTexture(canvas.app.renderer, poolGfx, _poolRenderTexture, false);
+            }
+        }
+        poolGfx.destroy();
+        gfx.destroy();
+    }
+
+    _renderWaterLayer();
+}
+
+function _renderWaterLayer() {
+    if (!_waterLayer) return;
+    ensureGraphicsCompat(_waterLayer);
+    _waterLayer.clear();
+
+    for (const sp of _activeShoreSeepages) {
+        const prog = sp.currentProgress ?? 0;
+        if (prog <= 0 || prog >= 1) continue;
+        drawShoreSeepageGfx(_waterLayer, sp, prog, sp.elapsedMs, 0, 0);
+    }
+
+    for (const ro of _activeShoreRunoffs) {
+        const prog = ro.currentProgress ?? 0;
+        if (prog <= 0 || prog >= 1) continue;
+        drawShoreRunoffGfx(_waterLayer, ro, prog, 0, 0);
+    }
+
+    for (const pl of _activeWaterPlumes) {
+        const prog = pl.currentProgress ?? 0;
+        if (prog <= 0 || prog >= 1) continue;
+        drawWaterPlumeGfx(_waterLayer, pl, prog, 0, 0);
     }
 }
 
@@ -925,8 +1545,13 @@ function _stepTokenDrips(now, dtScale = 1.0, elapsedMs = 0) {
     for (const [tokenId, entry] of _tokenOverlays) {
         if (!entry.dripGfx || entry.dripGfx.destroyed) continue;
         entry.dripGfx.clear();
-        if (entry.sprite?.pivot && entry.dripGfx?.pivot) {
-            entry.dripGfx.pivot.copyFrom(entry.sprite.pivot);
+        if (entry.sprite) {
+            entry.dripGfx.pivot?.copyFrom?.(entry.sprite.pivot);
+            entry.dripGfx.position?.copyFrom?.(entry.sprite.position);
+            entry.dripGfx.scale?.copyFrom?.(entry.sprite.scale);
+            if (typeof entry.sprite.angle === "number") {
+                entry.dripGfx.angle = entry.sprite.angle;
+            }
         }
         const activeList = activeByToken.get(tokenId);
         if (activeList?.length) {
@@ -1117,7 +1742,75 @@ function _renderFlightLayer() {
 
 function _stampDecalBatch(particles, slices = []) {
     if (!_renderTexture || !canvas?.app?.renderer) return;
+
+    const now = _now();
+    const dryParticles = [];
+
+    for (const p of particles) {
+        if (!p.isShrapnel && p.landedInWater && p.waterQuery) {
+            enforceTokenBoundary(p);
+            const plume = createWaterPlumeSpec({
+                kind: "droplet",
+                x: p.touchdownX ?? p.x,
+                y: p.touchdownY ?? p.y,
+                r: p.size,
+                smearLen: p.fullSmear || 0,
+                angle: p.moveAngle ?? Math.atan2(p.vy, p.vx),
+                waterQuery: p.waterQuery,
+                palette: p.palette,
+                color: p.color ?? p.tint
+            });
+            _enqueueWaterPlume(plume, now);
+            continue;
+        }
+
+        if (!p.isShrapnel && p.landedInSwash && p.waterQuery) {
+            enforceTokenBoundary(p);
+            const tx = p.touchdownX ?? p.x;
+            const ty = p.touchdownY ?? p.y;
+            const moveAngle = p.moveAngle ?? Math.atan2(p.vy, p.vx);
+            const runSpec = createShoreRunoffSpec({
+                x: tx,
+                y: ty,
+                r: p.size,
+                angle: moveAngle,
+                waterQuery: p.waterQuery,
+                palette: p.palette,
+                color: p.color ?? p.tint,
+                swashStain: {
+                    kind: "smear",
+                    x: tx,
+                    y: ty,
+                    r: p.size,
+                    smearDist: p.fullSmear || 0,
+                    angle: moveAngle
+                }
+            });
+            if (runSpec) _enqueueShoreRunoff(runSpec, now);
+            continue;
+        }
+
+        if (!p.isShrapnel && p.landedInRunoff && p.waterQuery && p.size >= 1.25 && _activeShoreRunoffs.length < MAX_ACTIVE_SHORE_RUNOFFS) {
+            const tx = p.touchdownX ?? p.x;
+            const ty = p.touchdownY ?? p.y;
+            const runSpec = createShoreRunoffSpec({
+                x: tx,
+                y: ty,
+                r: p.size,
+                angle: p.moveAngle ?? Math.atan2(p.vy, p.vx),
+                waterQuery: p.waterQuery,
+                palette: p.palette,
+                color: p.color ?? p.tint,
+                delayMs: 80
+            });
+            if (runSpec) _enqueueShoreRunoff(runSpec, now);
+        }
+
+        dryParticles.push(p);
+    }
+
     if (_stampCount >= MAX_STAMPS_PER_SCENE) return;
+    if (!slices.length && !dryParticles.length) return;
 
     const renderer = canvas.app.renderer;
     const gfx = new PIXI.Graphics();
@@ -1158,7 +1851,7 @@ function _stampDecalBatch(particles, slices = []) {
         drawn++;
     }
 
-    for (const p of particles) {
+    for (const p of dryParticles) {
         if (_stampCount >= MAX_STAMPS_PER_SCENE) break;
         _drawLandedParticleToGfx(gfx, p);
         _stampCount++;
@@ -1407,6 +2100,47 @@ function _createTokenVisibilityContext(token, entry) {
     return { isVisiblePixel, visibleCx, visibleCy, hasTransparency };
 }
 
+function _ensureOrderAboveVoidMesh(token, entry) {
+    if (!token || !entry?.sprite) return;
+    const { mask, sprite, dripGfx } = entry;
+    const uiAnchor = token.bars ?? token.effects ?? null;
+    const anchorZ = typeof uiAnchor?.zIndex === "number"
+        ? uiAnchor.zIndex
+        : (typeof token.voidMesh?.zIndex === "number" ? token.voidMesh.zIndex : 0);
+
+    if (mask) mask.zIndex = anchorZ;
+    sprite.zIndex = anchorZ;
+    if (dripGfx) dripGfx.zIndex = anchorZ;
+
+    if (!Array.isArray(token.children) || typeof token.addChildAt !== "function") return;
+    const voidIdx = token.voidMesh ? token.children.indexOf(token.voidMesh) : -1;
+    const detIdx = token.detectionFilterMesh ? token.children.indexOf(token.detectionFilterMesh) : -1;
+    const minIdx = Math.max(voidIdx + 1, detIdx + 1);
+    const sprIdx = token.children.indexOf(sprite);
+
+    if (minIdx > 0 && sprIdx >= 0 && sprIdx < minIdx) {
+        if (mask && mask.parent === token) token.removeChild(mask);
+        if (sprite.parent === token) token.removeChild(sprite);
+        if (dripGfx && dripGfx.parent === token) token.removeChild(dripGfx);
+
+        const newMinIdx = Math.max(
+            token.voidMesh ? token.children.indexOf(token.voidMesh) + 1 : 0,
+            token.detectionFilterMesh ? token.children.indexOf(token.detectionFilterMesh) + 1 : 0
+        );
+        const rawAnchorIdx = uiAnchor ? token.children.indexOf(uiAnchor) : -1;
+        const insertIdx = rawAnchorIdx >= 0
+            ? Math.max(newMinIdx, rawAnchorIdx)
+            : Math.min(token.children.length, newMinIdx);
+
+        if (mask) token.addChildAt(mask, insertIdx);
+        token.addChildAt(sprite, mask ? insertIdx + 1 : insertIdx);
+        if (dripGfx) token.addChildAt(dripGfx, mask ? insertIdx + 2 : insertIdx + 1);
+        if (typeof token.sortChildren === "function") {
+            token.sortChildren();
+        }
+    }
+}
+
 function _ensureTokenOverlay(token, explicitRingRadius = null) {
     if (!token?.id || typeof token.addChild !== "function") return null;
     const existing = _tokenOverlays.get(token.id);
@@ -1417,6 +2151,7 @@ function _ensureTokenOverlay(token, explicitRingRadius = null) {
         && (!Array.isArray(token.children) || token.children.includes(existing.sprite))
     );
     if (isAttached) {
+        _ensureOrderAboveVoidMesh(token, existing);
         return existing;
     }
     if (existing) {
@@ -1462,24 +2197,40 @@ function _ensureTokenOverlay(token, explicitRingRadius = null) {
     mask.beginFill(0xFFFFFF, 1.0);
     mask.drawCircle(w / 2, h / 2, maskRadius);
     mask.endFill();
-    mask.zIndex = -0.5;
-    sprite.zIndex = -0.5;
-    dripGfx.zIndex = -0.4;
+
+    const uiAnchor = token.bars ?? token.effects ?? null;
+    const anchorZ = typeof uiAnchor?.zIndex === "number"
+        ? uiAnchor.zIndex
+        : (typeof token.voidMesh?.zIndex === "number" ? token.voidMesh.zIndex : 0);
+    mask.zIndex = anchorZ;
+    sprite.zIndex = anchorZ;
+    dripGfx.zIndex = anchorZ;
     sprite.mask = mask;
     dripGfx.mask = mask;
 
-    const uiAnchor = token.bars ?? token.effects ?? null;
-    const anchorIdx = (uiAnchor && Array.isArray(token.children))
+    const minIdx = Array.isArray(token.children)
+        ? Math.max(
+            token.voidMesh ? token.children.indexOf(token.voidMesh) + 1 : 0,
+            token.detectionFilterMesh ? token.children.indexOf(token.detectionFilterMesh) + 1 : 0
+        )
+        : 0;
+    const rawAnchorIdx = (uiAnchor && Array.isArray(token.children))
         ? token.children.indexOf(uiAnchor)
         : -1;
-    if (anchorIdx >= 0 && typeof token.addChildAt === "function") {
-        token.addChildAt(mask, anchorIdx);
-        token.addChildAt(sprite, anchorIdx + 1);
-        token.addChildAt(dripGfx, anchorIdx + 2);
+    const insertIdx = rawAnchorIdx >= 0
+        ? Math.max(minIdx, rawAnchorIdx)
+        : (minIdx > 0 ? Math.min(token.children.length, minIdx) : -1);
+    if (insertIdx >= 0 && typeof token.addChildAt === "function") {
+        token.addChildAt(mask, insertIdx);
+        token.addChildAt(sprite, insertIdx + 1);
+        token.addChildAt(dripGfx, insertIdx + 2);
     } else {
         token.addChild(mask);
         token.addChild(sprite);
         token.addChild(dripGfx);
+    }
+    if (typeof token.sortChildren === "function") {
+        token.sortChildren();
     }
 
     const entry = { rt, poolRt, sprite, poolSprite, dripGfx, mask, w, h, ringRadius, alphaData };
@@ -1532,6 +2283,14 @@ function _initLayers() {
     _decalSprite.sort = 999999;
     _decalSprite.zIndex = 0;
 
+    _waterLayer = ensureGraphicsCompat(new PIXI.Graphics());
+    _waterLayer.name = "ionrift-bloodshed-water";
+    _waterLayer.eventMode = "none";
+    _waterLayer.elevation = baseElevation;
+    _waterLayer.sortLayer = 345;
+    _waterLayer.sort = 999998;
+    _waterLayer.zIndex = -1;
+
     _flightLayer = ensureGraphicsCompat(new PIXI.Graphics());
     _flightLayer.name = "ionrift-bloodshed-flight";
     _flightLayer.eventMode = "none";
@@ -1554,7 +2313,8 @@ function _initLayers() {
     const tokenLayer = canvas.tokens;
     if (tokenLayer && parent === canvas.stage && typeof parent.getChildIndex === "function") {
         const idx = parent.getChildIndex(tokenLayer);
-        parent.addChildAt(_decalSprite, Math.max(0, idx));
+        parent.addChildAt(_waterLayer, Math.max(0, idx));
+        parent.addChildAt(_decalSprite, Math.max(0, idx + 1));
         parent.addChild(_flightLayer);
     } else {
         // Insert above canvas.primary.background (and floor tiles) and below token meshes / foreground
@@ -1571,8 +2331,10 @@ function _initLayers() {
             }
         }
         if (typeof parent.addChildAt === "function" && Array.isArray(parent.children)) {
-            parent.addChildAt(_decalSprite, Math.min(insertIdx, parent.children.length));
+            parent.addChildAt(_waterLayer, Math.min(insertIdx, parent.children.length));
+            parent.addChildAt(_decalSprite, Math.min(insertIdx + 1, parent.children.length));
         } else {
+            parent.addChild(_waterLayer);
             parent.addChild(_decalSprite);
         }
         parent.addChild(_flightLayer);

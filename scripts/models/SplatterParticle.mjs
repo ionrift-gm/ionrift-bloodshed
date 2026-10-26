@@ -13,6 +13,31 @@ import {
     resolveHitWeight,
     resolveScaleProfile
 } from "../data/SplatterProfiles.mjs";
+import {
+    collectSceneWaterZones,
+    queryWaterAt,
+    computeLocalWaterDrift,
+    syncWaterEffectFlow,
+    createWaterPlumeSpec,
+    createShoreRunoffSpec,
+    createShoreSeepageSpec,
+    createTokenWaterLeakSpec,
+    evaluateWaterPlumeAtProgress,
+    evaluateShoreSeepageAtProgress
+} from "./WaterlinePlume.mjs";
+
+export {
+    collectSceneWaterZones,
+    queryWaterAt,
+    computeLocalWaterDrift,
+    syncWaterEffectFlow,
+    createWaterPlumeSpec,
+    createShoreRunoffSpec,
+    createShoreSeepageSpec,
+    createTokenWaterLeakSpec,
+    evaluateWaterPlumeAtProgress,
+    evaluateShoreSeepageAtProgress
+};
 
 /**
  * Resolve the attack direction from attacker position to target position.
@@ -268,6 +293,8 @@ export function buildGrowingSliceSpec(opts, rng = Math.random) {
         ex: rawEx, ey: rawEy,
         originX, originY,
         walls = [],
+        waterZones = [],
+        elevation = null,
         maxHalfWidth = 2.5,
         palette = PALETTES.humanoid,
         mistSide = 1,
@@ -628,11 +655,321 @@ export function buildGrowingSliceSpec(opts, rng = Math.random) {
         satellites.push(dash);
     }
 
+    const waterPlumes = [];
+    const shoreRunoffs = [];
+    const shoreSeepages = [];
+    const shoreMenisci = [];
+    let finalSpinePts = spinePts;
+    let finalSatellites = satellites;
+    let waterClipped = false;
+
+    if (Array.isArray(waterZones) && waterZones.length > 0 && envelopeMode !== "tokenSlash") {
+        const ptQueries = spinePts.map(pt => queryWaterAt(pt.x, pt.y, waterZones, elevation));
+        const hasWaterPt = ptQueries.some(q => q?.inWater);
+        const hasBankPt = ptQueries.some(q => q && !q.inWater && (q.inRunoffZone || q.inSwashZone));
+
+        if (hasWaterPt) {
+            waterClipped = true;
+            const dryPts = [];
+            let currentWaterRun = [];
+            let currentWaterQuery = null;
+
+            const interpolateCrossPt = (pA, qA, pB, qB) => {
+                const dA = Math.abs(qA?.signedDist ?? 1);
+                const dB = Math.abs(qB?.signedDist ?? 1);
+                const frac = dA / Math.max(1e-4, dA + dB);
+                const ix = pA.x + (pB.x - pA.x) * frac;
+                const iy = pA.y + (pB.y - pA.y) * frac;
+                const iw = pA.w + (pB.w - pA.w) * frac;
+                const it = pA.t + (pB.t - pA.t) * frac;
+                const inx = pA.nx;
+                const iny = pA.ny;
+                return {
+                    x: ix,
+                    y: iy,
+                    nx: inx,
+                    ny: iny,
+                    w: iw,
+                    t: it,
+                    tangentAngle: pA.tangentAngle,
+                    lx: ix + inx * iw,
+                    ly: iy + iny * iw,
+                    rx: ix - inx * iw,
+                    ry: iy - iny * iw
+                };
+            };
+
+            for (let i = 0; i < spinePts.length; i++) {
+                const pt = spinePts[i];
+                const wq = ptQueries[i];
+                const inWater = Boolean(wq?.inWater);
+
+                if (i > 0) {
+                    const prevPt = spinePts[i - 1];
+                    const prevWq = ptQueries[i - 1];
+                    const prevInWater = Boolean(prevWq?.inWater);
+
+                    if (!prevInWater && inWater) {
+                        const crossPt = interpolateCrossPt(prevPt, prevWq, pt, wq);
+                        dryPts.push(crossPt);
+                        currentWaterRun.push(crossPt);
+                        currentWaterQuery = wq;
+
+                        const contactWq = wq || prevWq;
+                        if (contactWq) {
+                            shoreMenisci.push({
+                                x: crossPt.x,
+                                y: crossPt.y,
+                                r: Math.max(2.2, prevPt.w * 1.15),
+                                nx: contactWq.shoreNormalX,
+                                ny: contactWq.shoreNormalY,
+                                tx: contactWq.downBankTangX,
+                                ty: contactWq.downBankTangY
+                            });
+                            const seepSpec = createShoreSeepageSpec({
+                                shoreX: crossPt.x,
+                                shoreY: crossPt.y,
+                                radius: Math.max(2.8, prevPt.w * 1.18),
+                                palette,
+                                waterQuery: contactWq,
+                                delayMs: delayMs + Math.round(crossPt.t * durationMs) + 550
+                            }, rng);
+                            if (seepSpec) shoreSeepages.push(seepSpec);
+                        }
+
+                        if (prevWq && shoreRunoffs.length < 2) {
+                            const runSpec = createShoreRunoffSpec({
+                                x: prevPt.x,
+                                y: prevPt.y,
+                                r: Math.max(1.6, prevPt.w * 0.95),
+                                angle: prevPt.tangentAngle,
+                                waterQuery: prevWq,
+                                palette,
+                                delayMs: delayMs + Math.round(prevPt.t * durationMs)
+                            }, rng);
+                            if (runSpec) {
+                                shoreRunoffs.push(runSpec);
+                                if (runSpec.seepageSpec) shoreSeepages.push(runSpec.seepageSpec);
+                            }
+                        }
+                    } else if (prevInWater && !inWater) {
+                        const crossPt = interpolateCrossPt(prevPt, prevWq, pt, wq);
+                        currentWaterRun.push(crossPt);
+                        if (currentWaterRun.length >= 2 && currentWaterQuery) {
+                            waterPlumes.push(createWaterPlumeSpec({
+                                kind: "slice",
+                                spinePts: currentWaterRun,
+                                r: maxHalfWidth,
+                                angle: currentWaterRun[0].tangentAngle || 0,
+                                waterQuery: currentWaterQuery,
+                                palette,
+                                delayMs: delayMs + Math.round((currentWaterRun[0].t || 0) * durationMs)
+                            }, rng));
+                        }
+                        currentWaterRun = [];
+                        currentWaterQuery = null;
+                        dryPts.push(crossPt);
+                    }
+                }
+
+                if (inWater) {
+                    currentWaterRun.push(pt);
+                    if (!currentWaterQuery || wq.signedDist > currentWaterQuery.signedDist) {
+                        currentWaterQuery = wq;
+                    }
+                } else {
+                    dryPts.push(pt);
+                }
+            }
+
+            if (currentWaterRun.length >= 2 && currentWaterQuery) {
+                waterPlumes.push(createWaterPlumeSpec({
+                    kind: "slice",
+                    spinePts: currentWaterRun,
+                    r: maxHalfWidth,
+                    angle: currentWaterRun[0].tangentAngle || 0,
+                    waterQuery: currentWaterQuery,
+                    palette,
+                    delayMs: delayMs + Math.round((currentWaterRun[0].t || 0) * durationMs)
+                }, rng));
+            } else if (currentWaterRun.length === 1 && currentWaterQuery) {
+                const onlyPt = currentWaterRun[0];
+                waterPlumes.push(createWaterPlumeSpec({
+                    kind: "droplet",
+                    x: onlyPt.x,
+                    y: onlyPt.y,
+                    r: Math.max(1.8, onlyPt.w),
+                    smearLen: maxHalfWidth * 3.0,
+                    angle: onlyPt.tangentAngle || 0,
+                    waterQuery: currentWaterQuery,
+                    palette,
+                    delayMs
+                }, rng));
+            }
+
+            const hasDryBankPt = dryPts.some(dp => {
+                const dq = queryWaterAt(dp.x, dp.y, waterZones, elevation);
+                return !dq || (!dq.inWater && !dq.inSwashZone);
+            });
+            if (dryPts.length >= 2 && hasDryBankPt) {
+                const lastIdx = dryPts.length - 1;
+                // Smoothly taper the final shoreline-approaching spine points so the baked slice
+                // feathers into the water's edge rather than forming a blunt geometric chop
+                const taperStart = Math.max(1, lastIdx - 3);
+                for (let i = 0; i <= lastIdx; i++) {
+                    const pt = dryPts[i];
+                    let w = pt.w;
+                    if (i >= taperStart) {
+                        const tf = (i - taperStart + 1) / (lastIdx - taperStart + 1);
+                        w = Math.max(0.45, pt.w * (1.0 - tf * 0.58));
+                    }
+                    dryPts[i] = {
+                        ...pt,
+                        w,
+                        t: i / lastIdx,
+                        lx: pt.x + pt.nx * w,
+                        ly: pt.y + pt.ny * w,
+                        rx: pt.x - pt.nx * w,
+                        ry: pt.y - pt.ny * w
+                    };
+                }
+                finalSpinePts = dryPts;
+            } else {
+                finalSpinePts = [];
+            }
+        }
+
+        if (hasBankPt && shoreRunoffs.length < 2) {
+            let bestIdx = -1;
+            let bestAbsDist = Infinity;
+            for (let i = 0; i < spinePts.length; i++) {
+                const wq = ptQueries[i];
+                if (wq && !wq.inWater && (wq.inRunoffZone || wq.inSwashZone)) {
+                    const ad = Math.abs(wq.signedDist);
+                    if (ad < bestAbsDist) {
+                        bestAbsDist = ad;
+                        bestIdx = i;
+                    }
+                }
+            }
+            if (bestIdx >= 0) {
+                const bPt = spinePts[bestIdx];
+                const bWq = ptQueries[bestIdx];
+                const runSpec = createShoreRunoffSpec({
+                    x: bPt.x,
+                    y: bPt.y,
+                    r: Math.max(1.6, bPt.w * 0.92),
+                    angle: bPt.tangentAngle,
+                    waterQuery: bWq,
+                    palette,
+                    delayMs: delayMs + Math.round((bPt.t || 0.4) * durationMs),
+                    swashStain: bWq.inSwashZone
+                        ? { kind: "smear", x: bPt.x, y: bPt.y, r: Math.max(1.6, bPt.w), smearDist: bPt.w * 2.2, angle: bPt.tangentAngle }
+                        : null
+                }, rng);
+                if (runSpec) {
+                    shoreRunoffs.push(runSpec);
+                    if (runSpec.seepageSpec) shoreSeepages.push(runSpec.seepageSpec);
+                }
+                if (!hasWaterPt && bestAbsDist <= 26) {
+                    const splashPlume = createWaterPlumeSpec({
+                        kind: "droplet",
+                        x: bWq.shoreX + bWq.shoreNormalX * 4.5,
+                        y: bWq.shoreY + bWq.shoreNormalY * 4.5,
+                        r: Math.max(2.4, bPt.w * 1.15),
+                        angle: bPt.tangentAngle,
+                        waterQuery: {
+                            ...bWq,
+                            inWater: true,
+                            signedDist: 6.0
+                        },
+                        palette,
+                        delayMs: delayMs + Math.round((bPt.t || 0.5) * durationMs)
+                    }, rng);
+                    if (splashPlume) waterPlumes.push(splashPlume);
+                }
+            }
+        }
+
+        const keptSatellites = [];
+        let satRunoffs = 0;
+        for (const sat of satellites) {
+            const satWq = queryWaterAt(sat.x, sat.y, waterZones, elevation);
+            if (satWq?.inWater) {
+                waterPlumes.push(createWaterPlumeSpec({
+                    kind: "droplet",
+                    x: sat.x,
+                    y: sat.y,
+                    r: sat.headR || sat.r || 1.4,
+                    smearLen: sat.smearLen || 0,
+                    angle: sat.angle || 0,
+                    waterQuery: satWq,
+                    palette,
+                    color: sat.color,
+                    delayMs: delayMs + Math.round((sat.t || 0) * durationMs)
+                }, rng));
+                continue;
+            }
+            if (satWq?.inSwashZone) {
+                if (satRunoffs < 3) {
+                    const runSpec = createShoreRunoffSpec({
+                        x: sat.x,
+                        y: sat.y,
+                        r: sat.headR || sat.r || 1.4,
+                        angle: sat.angle || 0,
+                        waterQuery: satWq,
+                        palette,
+                        color: sat.color,
+                        delayMs: delayMs + Math.round((sat.t || 0) * durationMs),
+                        swashStain: {
+                            kind: sat.kind || "smear",
+                            x: sat.x,
+                            y: sat.y,
+                            r: sat.headR || sat.r || 1.4,
+                            smearDist: sat.smearLen || 0,
+                            angle: sat.angle || 0
+                        }
+                    }, rng);
+                    if (runSpec) {
+                        shoreRunoffs.push(runSpec);
+                        if (runSpec.seepageSpec) shoreSeepages.push(runSpec.seepageSpec);
+                        satRunoffs++;
+                    }
+                }
+                continue;
+            }
+            if (satWq?.inRunoffZone && satRunoffs < 2 && (sat.headR || sat.r || 0) >= 1.3) {
+                const runSpec = createShoreRunoffSpec({
+                    x: sat.x,
+                    y: sat.y,
+                    r: sat.headR || sat.r || 1.4,
+                    angle: sat.angle || 0,
+                    waterQuery: satWq,
+                    palette,
+                    color: sat.color,
+                    delayMs: delayMs + Math.round((sat.t || 0) * durationMs) + 90
+                }, rng);
+                if (runSpec) {
+                    shoreRunoffs.push(runSpec);
+                    if (runSpec.seepageSpec) shoreSeepages.push(runSpec.seepageSpec);
+                    satRunoffs++;
+                }
+            }
+            keptSatellites.push(sat);
+        }
+        finalSatellites = keptSatellites;
+    }
+
     return {
-        spinePts,
-        satellites,
+        spinePts: finalSpinePts,
+        satellites: finalSatellites,
         wallPool,
-        wallClipped: Boolean(wallPool),
+        wallClipped: Boolean(wallPool) || waterClipped,
+        waterClipped,
+        shoreMenisci,
+        waterPlumes,
+        shoreRunoffs,
+        shoreSeepages,
         palette,
         delayMs,
         durationMs: Math.max(20, durationMs)
@@ -644,7 +981,7 @@ export function buildGrowingSliceSpec(opts, rng = Math.random) {
  * for fluid creatures. Returns empty specs for dry creatures or grazes.
  * @param {Object} opts
  * @param {() => number} [rng=Math.random]
- * @returns {{growingSlices: Array<Object>, immediateSmears: Array<Object>, immediatePuddles: Array<Object>}}
+ * @returns {{growingSlices: Array<Object>, immediateSmears: Array<Object>, immediatePuddles: Array<Object>, waterPlumes: Array<Object>, shoreRunoffs: Array<Object>}}
  */
 export function createWeaponFloorSignatureSpecs(opts, rng = Math.random) {
     const {
@@ -657,7 +994,8 @@ export function createWeaponFloorSignatureSpecs(opts, rng = Math.random) {
         palette = PALETTES.humanoid,
         swingParity = 1,
         swingTheta = 0.75,
-        moreBlood = false
+        moreBlood = false,
+        elevation = null
     } = opts;
 
     const volumeMult = moreBlood ? 2.25 : 1.0;
@@ -665,18 +1003,23 @@ export function createWeaponFloorSignatureSpecs(opts, rng = Math.random) {
     const growingSlices = [];
     const immediateSmears = [];
     const immediatePuddles = [];
+    const waterPlumes = [];
+    const shoreRunoffs = [];
+    const shoreSeepages = [];
 
     if (weightCfg.isGraze || palette.material === "dry") {
-        return { growingSlices, immediateSmears, immediatePuddles };
+        return { growingSlices, immediateSmears, immediatePuddles, waterPlumes, shoreRunoffs, shoreSeepages };
     }
 
     const wallBoundRadius = tokenRadius + Math.round(160 * Math.max(1, scaleCfg.sliceLenMult));
-    const walls = opts.walls ?? collectBlockingWallSegments({
+    const bounds = {
         minX: x - wallBoundRadius,
         minY: y - wallBoundRadius,
         maxX: x + wallBoundRadius,
         maxY: y + wallBoundRadius
-    });
+    };
+    const walls = opts.walls ?? collectBlockingWallSegments(bounds);
+    const waterZones = opts.waterZones ?? collectSceneWaterZones(bounds);
 
     if (weapon === "slashing") {
         const numSlices = Math.max(1, Math.round(weightCfg.sliceCount * (moreBlood ? 2.0 : 1.0)));
@@ -710,6 +1053,8 @@ export function createWeaponFloorSignatureSpecs(opts, rng = Math.random) {
                 sx, sy, cx, cy, ex, ey,
                 originX: x, originY: y,
                 walls,
+                waterZones,
+                elevation,
                 maxHalfWidth,
                 palette,
                 mistSide: swingParity,
@@ -787,6 +1132,8 @@ export function createWeaponFloorSignatureSpecs(opts, rng = Math.random) {
             sx, sy, cx, cy, ex, ey,
             originX: x, originY: y,
             walls,
+            waterZones,
+            elevation,
             maxHalfWidth,
             palette,
             mistSide: 0,
@@ -815,6 +1162,8 @@ export function createWeaponFloorSignatureSpecs(opts, rng = Math.random) {
                 ex: e2x, ey: e2y,
                 originX: x, originY: y,
                 walls,
+                waterZones,
+                elevation,
                 maxHalfWidth: maxHalfWidth * (0.44 + rng() * 0.14),
                 palette,
                 mistSide: secSide,
@@ -908,7 +1257,147 @@ export function createWeaponFloorSignatureSpecs(opts, rng = Math.random) {
         });
     }
 
-    return { growingSlices, immediateSmears, immediatePuddles };
+    // Harvest water plumes, shoreline runoffs & persistent seepages from slices, and filter puddles/smears against waterZones
+    for (let i = growingSlices.length - 1; i >= 0; i--) {
+        const sl = growingSlices[i];
+        if (Array.isArray(sl.waterPlumes) && sl.waterPlumes.length > 0) {
+            waterPlumes.push(...sl.waterPlumes);
+        }
+        if (Array.isArray(sl.shoreRunoffs) && sl.shoreRunoffs.length > 0) {
+            shoreRunoffs.push(...sl.shoreRunoffs);
+        }
+        if (Array.isArray(sl.shoreSeepages) && sl.shoreSeepages.length > 0) {
+            shoreSeepages.push(...sl.shoreSeepages);
+        }
+        if (!Array.isArray(sl.spinePts) || sl.spinePts.length < 2) {
+            growingSlices.splice(i, 1);
+        }
+    }
+
+    if (waterZones.length > 0) {
+        for (let i = immediatePuddles.length - 1; i >= 0; i--) {
+            const pud = immediatePuddles[i];
+            const wq = queryWaterAt(pud.x, pud.y, waterZones, elevation);
+            if (!wq) continue;
+
+            if (wq.inWater) {
+                waterPlumes.push(createWaterPlumeSpec({
+                    kind: "puddle",
+                    x: pud.x,
+                    y: pud.y,
+                    r: pud.r,
+                    angle: pud.angle,
+                    waterQuery: wq,
+                    palette: pud.palette || palette,
+                    delayMs: pud.delayMs || 0
+                }, rng));
+                immediatePuddles.splice(i, 1);
+            } else if (wq.inSwashZone) {
+                const runSpec = createShoreRunoffSpec({
+                    x: pud.x,
+                    y: pud.y,
+                    r: pud.r,
+                    angle: pud.angle,
+                    waterQuery: wq,
+                    palette: pud.palette || palette,
+                    delayMs: pud.delayMs || 0,
+                    swashStain: {
+                        kind: "puddle",
+                        x: pud.x,
+                        y: pud.y,
+                        r: pud.r,
+                        angle: pud.angle
+                    }
+                }, rng);
+                if (runSpec) {
+                    shoreRunoffs.push(runSpec);
+                    if (runSpec.seepageSpec) shoreSeepages.push(runSpec.seepageSpec);
+                }
+                if (wq.signedDist >= -6.5) {
+                    immediatePuddles.splice(i, 1);
+                }
+            } else if (wq.inRunoffZone) {
+                const runSpec = createShoreRunoffSpec({
+                    x: pud.x,
+                    y: pud.y,
+                    r: pud.r,
+                    angle: pud.angle,
+                    waterQuery: wq,
+                    palette: pud.palette || palette,
+                    delayMs: (pud.delayMs || 0) + 110
+                }, rng);
+                if (runSpec) {
+                    shoreRunoffs.push(runSpec);
+                    if (runSpec.seepageSpec) shoreSeepages.push(runSpec.seepageSpec);
+                }
+            }
+        }
+
+        for (let i = immediateSmears.length - 1; i >= 0; i--) {
+            const sm = immediateSmears[i];
+            const wq = queryWaterAt(sm.x, sm.y, waterZones, elevation);
+            if (!wq) continue;
+
+            if (wq.inWater) {
+                waterPlumes.push(createWaterPlumeSpec({
+                    kind: "droplet",
+                    x: sm.x,
+                    y: sm.y,
+                    r: sm.headR,
+                    smearLen: sm.smearDist || 0,
+                    angle: sm.angle || 0,
+                    waterQuery: wq,
+                    palette: sm.palette || palette,
+                    color: sm.color,
+                    delayMs: sm.delayMs || 0
+                }, rng));
+                immediateSmears.splice(i, 1);
+            } else if (wq.inSwashZone) {
+                const runSpec = createShoreRunoffSpec({
+                    x: sm.x,
+                    y: sm.y,
+                    r: sm.headR,
+                    angle: sm.angle || 0,
+                    waterQuery: wq,
+                    palette: sm.palette || palette,
+                    color: sm.color,
+                    delayMs: sm.delayMs || 0,
+                    swashStain: {
+                        kind: "smear",
+                        x: sm.x,
+                        y: sm.y,
+                        r: sm.headR,
+                        smearDist: sm.smearDist || 0,
+                        angle: sm.angle || 0
+                    }
+                }, rng);
+                if (runSpec) {
+                    shoreRunoffs.push(runSpec);
+                    if (runSpec.seepageSpec) shoreSeepages.push(runSpec.seepageSpec);
+                }
+                if (wq.signedDist >= -6.5) {
+                    immediateSmears.splice(i, 1);
+                }
+            } else if (wq.inRunoffZone && sm.headR >= 1.2) {
+                const runSpec = createShoreRunoffSpec({
+                    x: sm.x,
+                    y: sm.y,
+                    r: sm.headR,
+                    angle: sm.angle || 0,
+                    waterQuery: wq,
+                    palette: sm.palette || palette,
+                    color: sm.color,
+                    delayMs: (sm.delayMs || 0) + 95
+                }, rng);
+                if (runSpec) {
+                    shoreRunoffs.push(runSpec);
+                    if (runSpec.seepageSpec) shoreSeepages.push(runSpec.seepageSpec);
+                }
+            }
+        }
+    }
+
+    return { growingSlices, immediateSmears, immediatePuddles, waterPlumes, shoreRunoffs, shoreSeepages };
 }
 
 /**
@@ -951,12 +1440,15 @@ export function createSplatterBurstParticles(opts, maxCount = 150, rng = Math.ra
     const scaleCfg = resolveScaleProfile(scaleMode);
 
     const wallBoundRadius = tokenRadius + Math.round(180 * Math.max(1, scaleCfg.velocityMult));
-    const walls = opts.walls ?? collectBlockingWallSegments({
+    const bounds = {
         minX: x - wallBoundRadius,
         minY: y - wallBoundRadius,
         maxX: x + wallBoundRadius,
         maxY: y + wallBoundRadius
-    });
+    };
+    const walls = opts.walls ?? collectBlockingWallSegments(bounds);
+    const waterZones = opts.waterZones ?? collectSceneWaterZones(bounds);
+    const elevation = opts.elevation ?? null;
 
     // DRY SHRAPNEL & BONE DEBRIS (Construct & Skeleton — discrete solid chips that bounce once, ZERO liquid lines!)
     if (palette.material === "dry") {
@@ -1210,6 +1702,8 @@ export function createSplatterBurstParticles(opts, maxCount = 150, rng = Math.ra
             allowUnderToken,
             minClearance,
             walls,
+            waterZones,
+            elevation,
             wallHitAngle,
             x: spawnX,
             y: spawnY,
@@ -1372,6 +1866,31 @@ export function stepParticle(p, rng = Math.random, dtScale = 1) {
                 : Math.atan2(p.vy, p.vx);
             let fullSmear = p.size * (2.2 + speed * 0.95) * (p.smearFactor || 1.0) * (p.smearLenMult || 1.0);
 
+            if (p.waterZones?.length) {
+                const wq = queryWaterAt(p.x, p.y, p.waterZones, p.elevation);
+                if (wq) {
+                    p.waterQuery = wq;
+                    if (wq.inWater) {
+                        p.landedInWater = true;
+                        p.touchdownX = p.x;
+                        p.touchdownY = p.y;
+                        p.moveAngle = moveAngle;
+                        p.fullSmear = fullSmear;
+                        return true;
+                    }
+                    if (wq.inSwashZone) {
+                        p.landedInSwash = true;
+                        const diff = Math.atan2(
+                            Math.sin(wq.shoreNormalAngle - moveAngle),
+                            Math.cos(wq.shoreNormalAngle - moveAngle)
+                        );
+                        moveAngle += diff * 0.40;
+                    } else if (wq.inRunoffZone) {
+                        p.landedInRunoff = true;
+                    }
+                }
+            }
+
             if (p.walls?.length && fullSmear > 0) {
                 const smearEndX = p.x + Math.cos(moveAngle) * fullSmear;
                 const smearEndY = p.y + Math.sin(moveAngle) * fullSmear;
@@ -1515,7 +2034,7 @@ export function sampleFootprintLateralOffset(tokenRadius, rng = Math.random) {
  * for a wounded token moving along a path of `{x, y}` waypoints.
  * @param {Object} opts
  * @param {() => number} [rng=Math.random]
- * @returns {{growingSlices: Array<Object>, immediateSmears: Array<Object>, immediateShards: Array<Object>, immediatePuddles: Array<Object>}}
+ * @returns {{growingSlices: Array<Object>, immediateSmears: Array<Object>, immediateShards: Array<Object>, immediatePuddles: Array<Object>, waterPlumes: Array<Object>, shoreRunoffs: Array<Object>}}
  */
 export function generateTrailSegmentSpecs(opts, rng = Math.random) {
     const {
@@ -1525,7 +2044,8 @@ export function generateTrailSegmentSpecs(opts, rng = Math.random) {
         palette = PALETTES.humanoid,
         scaleCfg = SCALE_PROFILES.visceral,
         moreBlood = false,
-        includeRestPool = false
+        includeRestPool = false,
+        elevation = null
     } = opts;
 
     const stepDistScale = moreBlood ? 0.44 : 1.0;
@@ -1534,9 +2054,12 @@ export function generateTrailSegmentSpecs(opts, rng = Math.random) {
     const immediateSmears = [];
     const immediateShards = [];
     const immediatePuddles = [];
+    const waterPlumes = [];
+    const shoreRunoffs = [];
+    const shoreSeepages = [];
 
     if (!trailState || trailState === "none" || points.length < 2) {
-        return { growingSlices, immediateSmears, immediateShards, immediatePuddles };
+        return { growingSlices, immediateSmears, immediateShards, immediatePuddles, waterPlumes, shoreRunoffs, shoreSeepages };
     }
 
     let minX = Infinity;
@@ -1550,12 +2073,14 @@ export function generateTrailSegmentSpecs(opts, rng = Math.random) {
         if (points[i].y > maxY) maxY = points[i].y;
     }
     const pad = tokenRadius + 120;
-    const walls = opts.walls ?? collectBlockingWallSegments({
+    const bounds = {
         minX: minX - pad,
         minY: minY - pad,
         maxX: maxX + pad,
         maxY: maxY + pad
-    });
+    };
+    const walls = opts.walls ?? collectBlockingWallSegments(bounds);
+    const waterZones = opts.waterZones ?? collectSceneWaterZones(bounds);
 
     const isNearDeath = trailState === "neardeath";
     const isDry = palette.material === "dry";
@@ -1638,6 +2163,28 @@ export function generateTrailSegmentSpecs(opts, rng = Math.random) {
                 continue;
             }
 
+            const stepWq = waterZones.length > 0 ? queryWaterAt(dropX, dropY, waterZones, elevation) : null;
+            if (stepWq?.inWater) {
+                const wadeR = isNearDeath
+                    ? (2.2 + rng() * 1.8)
+                    : (1.5 + rng() * 1.2);
+                const wadeLen = triggerLongSmear
+                    ? (18 + rng() * 18) * scaleCfg.smearLenMult
+                    : (7 + rng() * 9) * scaleCfg.smearLenMult;
+                waterPlumes.push(createWaterPlumeSpec({
+                    kind: triggerLongSmear ? "wade" : "droplet",
+                    x: dropX,
+                    y: dropY,
+                    r: wadeR,
+                    smearLen: wadeLen,
+                    angle: moveAngle + Math.PI + (rng() - 0.5) * 0.65,
+                    waterQuery: stepWq,
+                    palette,
+                    color: pickPaletteTone(palette, rng)
+                }, rng));
+                continue;
+            }
+
             // 1. Occasional Ragged Drag Smear (short scuffs, long drags, broken skip-drags, and multi-streak wipes)
             if (triggerLongSmear) {
                 const smearLat = sampleFootprintLateralOffset(tokenRadius, rng);
@@ -1692,6 +2239,8 @@ export function generateTrailSegmentSpecs(opts, rng = Math.random) {
                         sx, sy, cx: c1x, cy: c1y, ex: e1x, ey: e1y,
                         originX: currX, originY: currY,
                         walls,
+                        waterZones,
+                        elevation,
                         maxHalfWidth,
                         palette,
                         mistSide: curveSign,
@@ -1705,6 +2254,8 @@ export function generateTrailSegmentSpecs(opts, rng = Math.random) {
                         sx: s2x, sy: s2y, cx: c2x, cy: c2y, ex: e2x, ey: e2y,
                         originX: currX, originY: currY,
                         walls,
+                        waterZones,
+                        elevation,
                         maxHalfWidth: maxHalfWidth * 0.72,
                         palette,
                         mistSide: -curveSign,
@@ -1719,6 +2270,8 @@ export function generateTrailSegmentSpecs(opts, rng = Math.random) {
                         sx, sy, cx, cy, ex, ey,
                         originX: currX, originY: currY,
                         walls,
+                        waterZones,
+                        elevation,
                         maxHalfWidth,
                         palette,
                         mistSide: curveSign,
@@ -1746,6 +2299,8 @@ export function generateTrailSegmentSpecs(opts, rng = Math.random) {
                             sx: fsx, sy: fsy, cx: fcx, cy: fcy, ex: fex, ey: fey,
                             originX: currX, originY: currY,
                             walls,
+                            waterZones,
+                            elevation,
                             maxHalfWidth: maxHalfWidth * (0.32 + rng() * 0.30),
                             palette,
                             mistSide: filSign,
@@ -1851,11 +2406,24 @@ export function generateTrailSegmentSpecs(opts, rng = Math.random) {
         accumDist += rem;
     }
 
-    for (const slice of growingSlices) {
+    for (let i = growingSlices.length - 1; i >= 0; i--) {
+        const slice = growingSlices[i];
         if (Array.isArray(slice.wallPool)) {
             immediatePuddles.push(...slice.wallPool);
         } else if (slice.wallPool) {
             immediatePuddles.push(slice.wallPool);
+        }
+        if (Array.isArray(slice.waterPlumes) && slice.waterPlumes.length > 0) {
+            waterPlumes.push(...slice.waterPlumes);
+        }
+        if (Array.isArray(slice.shoreRunoffs) && slice.shoreRunoffs.length > 0) {
+            shoreRunoffs.push(...slice.shoreRunoffs);
+        }
+        if (Array.isArray(slice.shoreSeepages) && slice.shoreSeepages.length > 0) {
+            shoreSeepages.push(...slice.shoreSeepages);
+        }
+        if (!Array.isArray(slice.spinePts) || slice.spinePts.length < 2) {
+            growingSlices.splice(i, 1);
         }
     }
 
@@ -1876,5 +2444,114 @@ export function generateTrailSegmentSpecs(opts, rng = Math.random) {
         });
     }
 
-    return { growingSlices, immediateSmears, immediateShards, immediatePuddles };
+    if (waterZones.length > 0) {
+        for (let i = immediatePuddles.length - 1; i >= 0; i--) {
+            const pud = immediatePuddles[i];
+            const wq = queryWaterAt(pud.x, pud.y, waterZones, elevation);
+            if (!wq) continue;
+            if (wq.inWater) {
+                waterPlumes.push(createWaterPlumeSpec({
+                    kind: "puddle",
+                    x: pud.x,
+                    y: pud.y,
+                    r: pud.r,
+                    angle: pud.angle,
+                    waterQuery: wq,
+                    palette: pud.palette || palette
+                }, rng));
+                immediatePuddles.splice(i, 1);
+            } else if (wq.inSwashZone) {
+                const runSpec = createShoreRunoffSpec({
+                    x: pud.x,
+                    y: pud.y,
+                    r: pud.r,
+                    angle: pud.angle,
+                    waterQuery: wq,
+                    palette: pud.palette || palette,
+                    swashStain: { kind: "puddle", x: pud.x, y: pud.y, r: pud.r, angle: pud.angle }
+                }, rng);
+                if (runSpec) {
+                    shoreRunoffs.push(runSpec);
+                    if (runSpec.seepageSpec) shoreSeepages.push(runSpec.seepageSpec);
+                }
+                if (wq.signedDist >= -6.5) {
+                    immediatePuddles.splice(i, 1);
+                }
+            } else if (wq.inRunoffZone) {
+                const runSpec = createShoreRunoffSpec({
+                    x: pud.x,
+                    y: pud.y,
+                    r: pud.r,
+                    angle: pud.angle,
+                    waterQuery: wq,
+                    palette: pud.palette || palette
+                }, rng);
+                if (runSpec) {
+                    shoreRunoffs.push(runSpec);
+                    if (runSpec.seepageSpec) shoreSeepages.push(runSpec.seepageSpec);
+                }
+            }
+        }
+
+        for (let i = immediateSmears.length - 1; i >= 0; i--) {
+            const sm = immediateSmears[i];
+            const wq = queryWaterAt(sm.x, sm.y, waterZones, elevation);
+            if (!wq) continue;
+            if (wq.inWater) {
+                waterPlumes.push(createWaterPlumeSpec({
+                    kind: "droplet",
+                    x: sm.x,
+                    y: sm.y,
+                    r: sm.headR,
+                    smearLen: sm.smearDist || 0,
+                    angle: sm.angle || 0,
+                    waterQuery: wq,
+                    palette: sm.palette || palette,
+                    color: sm.color
+                }, rng));
+                immediateSmears.splice(i, 1);
+            } else if (wq.inSwashZone) {
+                const runSpec = createShoreRunoffSpec({
+                    x: sm.x,
+                    y: sm.y,
+                    r: sm.headR,
+                    angle: sm.angle || 0,
+                    waterQuery: wq,
+                    palette: sm.palette || palette,
+                    color: sm.color,
+                    swashStain: {
+                        kind: "smear",
+                        x: sm.x,
+                        y: sm.y,
+                        r: sm.headR,
+                        smearDist: sm.smearDist || 0,
+                        angle: sm.angle || 0
+                    }
+                }, rng);
+                if (runSpec) {
+                    shoreRunoffs.push(runSpec);
+                    if (runSpec.seepageSpec) shoreSeepages.push(runSpec.seepageSpec);
+                }
+                if (wq.signedDist >= -6.5) {
+                    immediateSmears.splice(i, 1);
+                }
+            } else if (wq.inRunoffZone && sm.headR >= 1.1) {
+                const runSpec = createShoreRunoffSpec({
+                    x: sm.x,
+                    y: sm.y,
+                    r: sm.headR,
+                    angle: sm.angle || 0,
+                    waterQuery: wq,
+                    palette: sm.palette || palette,
+                    color: sm.color
+                }, rng);
+                if (runSpec) {
+                    shoreRunoffs.push(runSpec);
+                    if (runSpec.seepageSpec) shoreSeepages.push(runSpec.seepageSpec);
+                }
+            }
+        }
+    }
+
+    return { growingSlices, immediateSmears, immediateShards, immediatePuddles, waterPlumes, shoreRunoffs, shoreSeepages };
 }
