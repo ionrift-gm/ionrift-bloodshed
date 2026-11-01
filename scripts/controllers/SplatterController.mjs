@@ -653,36 +653,12 @@ export class SplatterController {
                 target.insertAdjacentHTML("beforeend", fieldHtml);
                 app.setPosition?.({ height: "auto" });
             }
-        },
-
-        getSceneControlButtons(controls) {
-            if (!game.user?.isGM || !controls || !_isEnabled()) return;
-
-            const tokenGroup = Array.isArray(controls)
-                ? controls.find(c => c.name === "token" || c.name === "tokens")
-                : (controls.tokens ?? controls.token);
-            if (!tokenGroup) return;
-
-            const clearTool = {
-                name: "bloodshed-clear-splatter",
-                title: "Clear Splatter Decals",
-                icon: "fas fa-broom",
-                button: true,
-                visible: true,
-                onChange: () => _clearSceneSplatter(),
-                onClick: () => _clearSceneSplatter()
-            };
-
-            if (Array.isArray(tokenGroup.tools)) {
-                const idx = tokenGroup.tools.findIndex(t => t.name === clearTool.name);
-                if (idx >= 0) tokenGroup.tools[idx] = clearTool;
-                else tokenGroup.tools.push(clearTool);
-            } else {
-                tokenGroup.tools ??= {};
-                tokenGroup.tools[clearTool.name] = clearTool;
-            }
         }
     };
+
+    static async clearSceneSplatter() {
+        await _clearSceneSplatter();
+    }
 
     static resolveAttacker(targetActor, options = {}) {
         const targetToken = _findTokenForActor(targetActor);

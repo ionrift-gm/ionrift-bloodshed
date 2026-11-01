@@ -24,6 +24,7 @@ import {
     cancelTokenShake,
     clearAllTokenShakes
 } from "./services/TokenShakeService.mjs";
+import { SplatterController } from "./controllers/SplatterController.mjs";
 
 const splatterMethods = {
 
@@ -85,12 +86,7 @@ const splatterMethods = {
      * Remove all splatter decals and token marks from the current scene.
      */
     clear() {
-        clearDecals();
-        clearSceneActorsWounds();
-        clearAllTokenShakes();
-        if (game.user?.isGM && canvas?.scene?.unsetFlag) {
-            try { canvas.scene.unsetFlag(MODULE_ID, FLAGS.SCENE_HISTORY); } catch {}
-        }
+        return SplatterController.clearSceneSplatter();
     },
 
     /**

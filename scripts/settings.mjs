@@ -2,9 +2,62 @@
  * Ionrift Bloodshed: Centralized Settings Registration & Live-Preview Bridge.
  */
 
-import { MODULE_ID, SETTINGS, SPLATTER_INTENSITY } from "./data/constants.mjs";
-import { destroySplatter, clearTokenMarks } from "./services/SplatterService.mjs";
+import { MODULE_ID, MODULE_LABEL, SETTINGS, FLAGS, SPLATTER_INTENSITY } from "./data/constants.mjs";
+import { destroySplatter, clearDecals, clearTokenMarks } from "./services/SplatterService.mjs";
+import { clearSceneActorsWounds } from "./services/ActorWoundService.mjs";
 import { clearAllTokenShakes } from "./services/TokenShakeService.mjs";
+import { SplatterController } from "./controllers/SplatterController.mjs";
+
+const BaseMenuApp = globalThis.foundry?.applications?.api?.ApplicationV2
+    ?? globalThis.FormApplication
+    ?? class {};
+
+/**
+ * Settings menu action that clears all splatter decals and token wounds from the active scene.
+ */
+export class ClearSplatterMenuApp extends BaseMenuApp {
+    async render() {
+        if (typeof SplatterController?.clearSceneSplatter === "function") {
+            await SplatterController.clearSceneSplatter();
+        } else {
+            clearDecals();
+            clearSceneActorsWounds();
+            clearAllTokenShakes();
+            if (game.user?.isGM && canvas?.scene?.unsetFlag) {
+                try { await canvas.scene.unsetFlag(MODULE_ID, FLAGS.SCENE_HISTORY); } catch {}
+            }
+        }
+        globalThis.ui?.notifications?.info?.("Cleared splatter decals from the active scene.");
+        return this;
+    }
+}
+
+export const BLOODSHED_SETTINGS_GROUPS = [
+    {
+        title: "Floor Splatter & Trails",
+        icon: "fas fa-droplet",
+        keys: [
+            SETTINGS.SPLATTER_ENABLED,
+            SETTINGS.SPLATTER_INTENSITY,
+            SETTINGS.MORE_BLOOD_ENABLED,
+            SETTINGS.MOVEMENT_TRAILS_ENABLED
+        ]
+    },
+    {
+        title: "Token Wounds & Impact",
+        icon: "fas fa-user-injured",
+        keys: [
+            SETTINGS.TOKEN_MARKS_ENABLED,
+            SETTINGS.TOKEN_SHAKE_ENABLED,
+            SETTINGS.DEATH_DESATURATION_ENABLED
+        ]
+    },
+    {
+        title: "Scene Maintenance",
+        icon: "fas fa-broom",
+        keys: ["clearSplatterMenu"]
+    }
+];
 
 /** @type {Map<string, any>} Temporary overrides while the settings form is open */
 export const liveOverrides = new Map();
@@ -32,24 +85,44 @@ export function getSetting(key) {
 let _boundControllers = [];
 
 /**
- * Register the standard Ionrift library footer (Discord, Bug Report, Wiki).
+ * Build the ModuleConfigProfiles descriptor for Ionrift Bloodshed.
+ * @returns {object}
+ */
+export function buildBloodshedProfileConfig() {
+    return {
+        moduleId: MODULE_ID,
+        moduleLabel: MODULE_LABEL,
+        anchorKey: SETTINGS.SPLATTER_ENABLED,
+        groups: BLOODSHED_SETTINGS_GROUPS
+    };
+}
+
+/**
+ * Register the standard Ionrift library footer (Discord, Bug Report, Wiki)
+ * and the grouped settings panel.
  * Safe to call from both `init` and `setup` (since `ionrift-bloodshed` sorts
  * alphabetically before `ionrift-library`, the library context is created
  * after Bloodshed's `init` hook).
  */
 export function registerLibraryFooter() {
     const SettingsLayout = game.ionrift?.library?.SettingsLayout;
-    if (!SettingsLayout?.registerFooter) return;
-    if (SettingsLayout._registeredModules?.has?.(MODULE_ID)) return;
-    SettingsLayout.registerFooter(MODULE_ID);
+    if (SettingsLayout?.registerFooter && !SettingsLayout._registeredModules?.has?.(MODULE_ID)) {
+        SettingsLayout.registerFooter(MODULE_ID);
+    }
+
+    const ModuleConfigProfiles = game.ionrift?.library?.ModuleConfigProfiles;
+    if (ModuleConfigProfiles?.register && !ModuleConfigProfiles._registry?.has?.(MODULE_ID)) {
+        ModuleConfigProfiles.register(buildBloodshedProfileConfig());
+    }
 }
 
 /**
  * Register all module settings and the standard Ionrift hygiene footer.
  */
 export function registerSettings() {
+    // ── 1. Floor Splatter & Trails ───────────────────────────
     game.settings.register(MODULE_ID, SETTINGS.SPLATTER_ENABLED, {
-        name: "Enable Damage Splatter",
+        name: "Damage Splatter",
         hint: "Show directional splatter bursts, floor stains, and battle debris when tokens take damage.",
         scope: "world",
         config: true,
@@ -87,8 +160,19 @@ export function registerSettings() {
         default: false
     });
 
+    game.settings.register(MODULE_ID, SETTINGS.MOVEMENT_TRAILS_ENABLED, {
+        name: "Wounded Movement Trails",
+        hint: "Leave trailing drops and drag smears behind bloodied or near-death tokens when they move.",
+        scope: "world",
+        config: true,
+        restricted: true,
+        type: Boolean,
+        default: true
+    });
+
+    // ── 2. Token Wounds & Impact ─────────────────────────────
     game.settings.register(MODULE_ID, SETTINGS.TOKEN_MARKS_ENABLED, {
-        name: "Enable Token Wounds & Scars",
+        name: "Token Wounds & Scars",
         hint: "Stamp wound slashes, impact bruising, and battle scars directly onto damaged tokens.",
         scope: "world",
         config: true,
@@ -96,6 +180,17 @@ export function registerSettings() {
         type: Boolean,
         default: true,
         onChange: val => { if (!val) clearTokenMarks(); }
+    });
+
+    game.settings.register(MODULE_ID, SETTINGS.TOKEN_SHAKE_ENABLED, {
+        name: "Token Impact Shake",
+        hint: "Shake and recoil tokens when they take damage, scaled by hit severity and comparative creature size.",
+        scope: "world",
+        config: true,
+        restricted: true,
+        type: Boolean,
+        default: true,
+        onChange: val => { if (!val) clearAllTokenShakes(); }
     });
 
     game.settings.register(MODULE_ID, SETTINGS.DEATH_DESATURATION_ENABLED, {
@@ -109,26 +204,17 @@ export function registerSettings() {
         onChange: () => _notifyPreview(_boundControllers, SETTINGS.DEATH_DESATURATION_ENABLED)
     });
 
-    game.settings.register(MODULE_ID, SETTINGS.MOVEMENT_TRAILS_ENABLED, {
-        name: "Enable Wounded Movement Trails",
-        hint: "Leave trailing drops and drag smears behind bloodied or near-death tokens when they move.",
-        scope: "world",
-        config: true,
-        restricted: true,
-        type: Boolean,
-        default: true
-    });
-
-    game.settings.register(MODULE_ID, SETTINGS.TOKEN_SHAKE_ENABLED, {
-        name: "Enable Token Impact Shake",
-        hint: "Shake and recoil tokens when they take damage, scaled by hit severity and comparative creature size.",
-        scope: "world",
-        config: true,
-        restricted: true,
-        type: Boolean,
-        default: true,
-        onChange: val => { if (!val) clearAllTokenShakes(); }
-    });
+    // ── 3. Scene Maintenance ─────────────────────────────────
+    if (typeof game.settings?.registerMenu === "function") {
+        game.settings.registerMenu(MODULE_ID, "clearSplatterMenu", {
+            name: "Clear Splatter Decals",
+            label: "Clear Splatter Decals",
+            hint: "Remove all blood splatter decals and token wounds from the active scene.",
+            icon: "fas fa-broom",
+            type: ClearSplatterMenuApp,
+            restricted: true
+        });
+    }
 
     registerLibraryFooter();
 }
@@ -140,10 +226,21 @@ export function registerSettings() {
 export function bindSettingsLivePreview(controllers) {
     _boundControllers = Array.isArray(controllers) ? controllers : [];
     Hooks.on("renderSettingsConfig", (app, html) => {
+        registerLibraryFooter();
+
         const prefix = `${MODULE_ID}.`;
         const root = _resolveHtmlRoot(html);
         const form = root?.tagName === "FORM" ? root : root?.querySelector?.("form");
         if (!form) return;
+
+        // Ensure Clear Splatter Decals sits after Desaturate Defeated Tokens even in Foundry v13
+        const clearBtn = form.querySelector(`button[data-key="${MODULE_ID}.clearSplatterMenu"]`);
+        const desatInput = form.querySelector(`[name="${MODULE_ID}.${SETTINGS.DEATH_DESATURATION_ENABLED}"]`);
+        const clearRow = clearBtn?.closest?.(".form-group");
+        const desatRow = desatInput?.closest?.(".form-group");
+        if (clearRow && desatRow && clearRow !== desatRow && clearRow.parentElement === desatRow.parentElement) {
+            desatRow.insertAdjacentElement("afterend", clearRow);
+        }
 
         const inputs = form.querySelectorAll(`[name^="${prefix}"]`);
         for (const input of inputs) {
@@ -151,6 +248,7 @@ export function bindSettingsLivePreview(controllers) {
             const isRange = input.type === "range";
             const isCheckbox = input.type === "checkbox";
             const isNumber = input.type === "number";
+            const isSelect = input.tagName === "SELECT";
 
             if (isRange || isNumber) {
                 input.addEventListener("input", () => {
@@ -162,6 +260,13 @@ export function bindSettingsLivePreview(controllers) {
             if (isCheckbox) {
                 input.addEventListener("change", () => {
                     liveOverrides.set(key, input.checked);
+                    _notifyPreview(controllers, key);
+                });
+            }
+
+            if (isSelect) {
+                input.addEventListener("change", () => {
+                    liveOverrides.set(key, input.value);
                     _notifyPreview(controllers, key);
                 });
             }
