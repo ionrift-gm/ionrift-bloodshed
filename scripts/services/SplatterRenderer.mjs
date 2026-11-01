@@ -17,6 +17,9 @@ import {
     evaluateShoreSeepageAtProgress
 } from "../models/WaterlinePlume.mjs";
 
+/** Scene-px distance between soft pool stamps along a baked rivulet, independent of sample density. */
+const RIVULET_POOL_SPACING = 12;
+
 /**
  * Ensure PIXI 7/8 compatibility on a PIXI.Graphics instance so `beginFill`, `drawCircle`,
  * and `endFill` work identically across PIXI v7 (Foundry v11-v13), PIXI v8 (Foundry v14+),
@@ -1370,6 +1373,22 @@ export function drawWaterPlumeGfx(gfx, plume, progress = 0.25, offsetX = 0, offs
 }
 
 /**
+ * Position and width of a rivulet's advancing head at creep progress `creepP` in [0, 1],
+ * linearly interpolated between the two bracketing samples.
+ * @param {Array<{x: number, y: number, w: number}>} pts
+ * @param {number} creepP
+ * @returns {{x: number, y: number, w: number}}
+ */
+export function interpolateRivuletHead(pts, creepP) {
+    const head = Math.max(0, Math.min(1, creepP)) * (pts.length - 1);
+    const idx = Math.min(pts.length - 2, Math.floor(head));
+    const a = pts[idx];
+    const b = pts[idx + 1];
+    const f = head - idx;
+    return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, w: a.w + (b.w - a.w) * f };
+}
+
+/**
  * Render shoreline bank runoff rivulets, wave-lap swash zone stain erosion, and the
  * fed waterline contact plume onto the transient water graphics layer at `progress` in [0, 1].
  * @param {PIXI.Graphics} gfx
@@ -1446,10 +1465,10 @@ export function drawShoreRunoffGfx(gfx, runoff, progress = 0.25, offsetX = 0, of
             const pts = riv.pts;
             if (!Array.isArray(pts) || pts.length < 2) continue;
 
-            const maxIdx = Math.max(1, Math.min(pts.length - 1, Math.ceil(creepP * (pts.length - 1))));
-            for (let i = 0; i <= maxIdx; i++) {
+            const head = creepP * (pts.length - 1);
+            const lastFull = Math.min(pts.length - 1, Math.floor(head));
+            for (let i = 0; i <= lastFull; i++) {
                 const pt = pts[i];
-                if (pt.t > creepP + 0.05) break;
                 // If upper dry bank has already been baked to `_renderTexture`, only draw the lower swash portion here
                 if (runoff.dryBankBaked && !pt.inSwash) continue;
 
@@ -1474,11 +1493,11 @@ export function drawShoreRunoffGfx(gfx, runoff, progress = 0.25, offsetX = 0, of
                 }
             }
 
-            // Advancing liquid meniscus bead while trickling toward the shoreline
-            if (creepP < 1.0 && maxIdx < pts.length) {
-                const tipPt = pts[maxIdx];
+            // Advancing liquid meniscus bead, interpolated between samples so it slides rather than hops
+            if (creepP < 1.0 && lastFull < pts.length - 1) {
+                const tip = interpolateRivuletHead(pts, creepP);
                 gfx.beginFill(darkColor, 0.90);
-                gfx.drawCircle(tipPt.x - offsetX, tipPt.y - offsetY, Math.max(0.65, tipPt.w * 1.18));
+                gfx.drawCircle(tip.x - offsetX, tip.y - offsetY, Math.max(0.65, tip.w * 1.18));
                 gfx.endFill();
             }
         }
@@ -1513,6 +1532,7 @@ export function drawUpperBankDryRunoffGfx(gfx, runoff, offsetX = 0, offsetY = 0)
         const dryPts = riv.dryPts;
         if (!Array.isArray(dryPts) || dryPts.length < 2) continue;
 
+        let sincePool = Infinity;
         for (let i = 0; i < dryPts.length; i++) {
             const pt = dryPts[i];
             const px = pt.x - offsetX;
@@ -1532,8 +1552,10 @@ export function drawUpperBankDryRunoffGfx(gfx, runoff, offsetX = 0, offsetY = 0)
                 gfx.endFill();
             }
 
-            if (w >= 0.85 && i % 2 === 0) {
+            if (i > 0) sincePool += Math.hypot(pt.x - dryPts[i - 1].x, pt.y - dryPts[i - 1].y);
+            if (w >= 0.85 && sincePool >= RIVULET_POOL_SPACING) {
                 drawSoftPoolBlob(pool, px, py, w * 0.9, poolColor, 0.038);
+                sincePool = 0;
             }
         }
         drawn++;

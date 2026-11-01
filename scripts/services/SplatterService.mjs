@@ -57,6 +57,34 @@ import {
 } from "./SplatterRenderer.mjs";
 import { createSeededRng } from "../utils/prng.mjs";
 
+/** Floor decal texels per scene px on small and mid scenes; stains are drawn without antialiasing, so 1x shows stair-steps when zoomed in. */
+const MAX_DECAL_RESOLUTION = 2;
+/** Texel budget per floor decal layer (two layers, 4 bytes each), so large scenes ease back toward 1x instead of exhausting GPU memory. */
+const DECAL_TEXEL_BUDGET = 12_000_000;
+/** Token overlays are token-sized, so they always get the higher resolution. */
+const TOKEN_OVERLAY_RESOLUTION = 2;
+
+/**
+ * Floor decal RenderTexture resolution for a scene: up to `MAX_DECAL_RESOLUTION`, reduced to fit
+ * the texel budget and the GPU's max texture size, never below 1.
+ * @param {number} width   Scene width in px
+ * @param {number} height  Scene height in px
+ * @param {number} [maxTextureSize=8192]
+ * @returns {number}
+ */
+export function resolveDecalResolution(width, height, maxTextureSize = 8192) {
+    const area = Math.max(1, width * height);
+    const byBudget = Math.sqrt(DECAL_TEXEL_BUDGET / area);
+    const bySize = maxTextureSize / Math.max(1, width, height);
+    return Math.max(1, Math.min(MAX_DECAL_RESOLUTION, byBudget, bySize));
+}
+
+function _maxTextureSize(renderer) {
+    const gl = renderer?.gl;
+    const size = gl?.getParameter?.(gl.MAX_TEXTURE_SIZE);
+    return Number.isFinite(size) && size > 0 ? size : 8192;
+}
+
 /** @type {PIXI.RenderTexture|null} Accumulated scene floor decal base silhouette surface */
 let _renderTexture = null;
 
@@ -2174,8 +2202,8 @@ function _ensureTokenOverlay(token, explicitRingRadius = null) {
         ? Math.max(w, h) * 0.49
         : Math.min(Math.min(w, h) * 0.46, ringRadius * 0.96);
 
-    const rt = PIXI.RenderTexture.create({ width: w, height: h, resolution: 1 });
-    const poolRt = PIXI.RenderTexture.create({ width: w, height: h, resolution: 1 });
+    const rt = PIXI.RenderTexture.create({ width: w, height: h, resolution: TOKEN_OVERLAY_RESOLUTION });
+    const poolRt = PIXI.RenderTexture.create({ width: w, height: h, resolution: TOKEN_OVERLAY_RESOLUTION });
     const sprite = new PIXI.Sprite(rt);
     sprite.name = "ionrift-bloodshed-token-marks";
     sprite.alpha = 0.90;
@@ -2248,17 +2276,9 @@ function _initLayers() {
     const rtW = dims.sceneWidth ?? dims.width ?? 4000;
     const rtH = dims.sceneHeight ?? dims.height ?? 3000;
 
-    _renderTexture = PIXI.RenderTexture.create({
-        width: rtW,
-        height: rtH,
-        resolution: 1
-    });
-
-    _poolRenderTexture = PIXI.RenderTexture.create({
-        width: rtW,
-        height: rtH,
-        resolution: 1
-    });
+    const resolution = resolveDecalResolution(rtW, rtH, _maxTextureSize(canvas.app?.renderer));
+    _renderTexture = PIXI.RenderTexture.create({ width: rtW, height: rtH, resolution });
+    _poolRenderTexture = PIXI.RenderTexture.create({ width: rtW, height: rtH, resolution });
 
     _decalSprite = new PIXI.Sprite(_renderTexture);
     _decalSprite.name = "ionrift-bloodshed-decals";

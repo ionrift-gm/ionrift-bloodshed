@@ -16,6 +16,8 @@ import {
 
 const WATER_BEHAVIOR_TYPE = "ionrift-waterline.waterFX";
 const MAX_SHORE_QUERY_MARGIN = 84;
+/** Max scene-px gap between rivulet samples; the renderer draws each sample plus a midpoint, so this keeps the narrowest trickle continuous. */
+export const RIVULET_SAMPLE_SPACING = 1.5;
 
 const ARCHETYPE_DEFAULTS = {
     river:  { speed: 1.25, swashSurge: 18, shoreWaves: 0.45, flowAngle: 90 },
@@ -973,7 +975,7 @@ export function createShoreRunoffSpec(opts, rng = Math.random) {
         const sx = x + tx * startLat;
         const sy = y + ty * startLat;
         const totalLen = bankDist + 5.0 + rng() * 4.0;
-        const segSteps = 8;
+        const segSteps = Math.max(8, Math.min(72, Math.ceil(totalLen / RIVULET_SAMPLE_SPACING)));
         const pts = [];
         const dryPts = [];
         const phase = rng() * Math.PI * 2;
