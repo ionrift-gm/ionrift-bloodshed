@@ -9,7 +9,19 @@ export const SETTINGS = {
     TOKEN_MARKS_ENABLED: "tokenMarksEnabled",
     DEATH_DESATURATION_ENABLED: "deathDesaturationEnabled",
     MOVEMENT_TRAILS_ENABLED: "movementTrailsEnabled",
-    TOKEN_SHAKE_ENABLED: "tokenShakeEnabled"
+    TOKEN_SHAKE_ENABLED: "tokenShakeEnabled",
+    SCREEN_SHAKE_ENABLED: "screenShake",
+    AOE_SHAKE_ENABLED: "aoeShake",
+    DAMAGE_VIGNETTE_ENABLED: "damageVignette",
+    SCREEN_SHAKE_RECIPIENT: "screenShakeRecipient",
+    SCREEN_SHAKE_CLIENT: "screenShakeClient",
+    DAMAGE_VIGNETTE_CLIENT: "damageVignetteClient"
+};
+
+export const SHAKE_RECIPIENT = {
+    OWNER_AND_GM: "ownerAndGm",
+    EVERYONE: "everyone",
+    GM_ONLY: "gmOnly"
 };
 
 export const FLAGS = {

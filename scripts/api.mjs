@@ -24,6 +24,13 @@ import {
     cancelTokenShake,
     clearAllTokenShakes
 } from "./services/TokenShakeService.mjs";
+import {
+    shakeScreen,
+    flashScreenVignette,
+    previewScreenShake,
+    previewAoeShake,
+    previewDamageVignette
+} from "./services/ScreenImpactService.mjs";
 import { SplatterController } from "./controllers/SplatterController.mjs";
 
 const splatterMethods = {
@@ -70,6 +77,51 @@ const splatterMethods = {
      */
     clearTokenShakes() {
         clearAllTokenShakes();
+    },
+
+    /**
+     * Trigger a camera screen shake via the shared library viewport service.
+     *
+     * @param {Object} [opts]
+     */
+    shakeScreen(opts) {
+        return shakeScreen(opts);
+    },
+
+    /**
+     * Trigger a crimson damage vignette flash via the shared library viewport service.
+     *
+     * @param {Object} [opts]
+     */
+    flashVignette(opts) {
+        return flashScreenVignette(opts);
+    },
+
+    /**
+     * Preview single-target Impact Screen Shake.
+     *
+     * @param {Object} [opts]
+     */
+    previewScreenShake(opts) {
+        return previewScreenShake(opts);
+    },
+
+    /**
+     * Preview AoE Blast Wave Shake.
+     *
+     * @param {Object} [opts]
+     */
+    previewAoeShake(opts) {
+        return previewAoeShake(opts);
+    },
+
+    /**
+     * Preview Crimson Damage Flash Vignette.
+     *
+     * @param {Object} [opts]
+     */
+    previewDamageVignette(opts) {
+        return previewDamageVignette(opts);
     },
 
     /**

@@ -2,10 +2,15 @@
  * Ionrift Bloodshed: Centralized Settings Registration & Live-Preview Bridge.
  */
 
-import { MODULE_ID, MODULE_LABEL, SETTINGS, FLAGS, SPLATTER_INTENSITY } from "./data/constants.mjs";
+import { MODULE_ID, MODULE_LABEL, SETTINGS, FLAGS, SPLATTER_INTENSITY, SHAKE_RECIPIENT } from "./data/constants.mjs";
 import { destroySplatter, clearDecals, clearTokenMarks } from "./services/SplatterService.mjs";
 import { clearSceneActorsWounds } from "./services/ActorWoundService.mjs";
-import { clearAllTokenShakes } from "./services/TokenShakeService.mjs";
+import { shakeToken, clearAllTokenShakes } from "./services/TokenShakeService.mjs";
+import {
+    previewScreenShake,
+    previewAoeShake,
+    previewDamageVignette
+} from "./services/ScreenImpactService.mjs";
 import { SplatterController } from "./controllers/SplatterController.mjs";
 
 const BaseMenuApp = globalThis.foundry?.applications?.api?.ApplicationV2
@@ -50,6 +55,24 @@ export const BLOODSHED_SETTINGS_GROUPS = [
             SETTINGS.TOKEN_MARKS_ENABLED,
             SETTINGS.TOKEN_SHAKE_ENABLED,
             SETTINGS.DEATH_DESATURATION_ENABLED
+        ]
+    },
+    {
+        title: "Camera Shake & Vignette",
+        icon: "fas fa-burst",
+        keys: [
+            SETTINGS.SCREEN_SHAKE_ENABLED,
+            SETTINGS.AOE_SHAKE_ENABLED,
+            SETTINGS.DAMAGE_VIGNETTE_ENABLED,
+            SETTINGS.SCREEN_SHAKE_RECIPIENT
+        ]
+    },
+    {
+        title: "Client Preferences",
+        icon: "fas fa-sliders",
+        keys: [
+            SETTINGS.SCREEN_SHAKE_CLIENT,
+            SETTINGS.DAMAGE_VIGNETTE_CLIENT
         ]
     },
     {
@@ -204,7 +227,72 @@ export function registerSettings() {
         onChange: () => _notifyPreview(_boundControllers, SETTINGS.DEATH_DESATURATION_ENABLED)
     });
 
-    // ── 3. Scene Maintenance ─────────────────────────────────
+    // ── 3. Camera Shake & Vignette ───────────────────────────
+    game.settings.register(MODULE_ID, SETTINGS.SCREEN_SHAKE_ENABLED, {
+        name: "Impact Screen Shake",
+        hint: "Jolt the camera when a combatant takes a heavy blow, critical hit, or fatal strike.",
+        scope: "world",
+        config: true,
+        restricted: true,
+        type: Boolean,
+        default: true
+    });
+
+    game.settings.register(MODULE_ID, SETTINGS.AOE_SHAKE_ENABLED, {
+        name: "AoE Blast Wave Shake",
+        hint: "Trigger a heavier shockwave across the scene when multiple combatants take heavy damage at once.",
+        scope: "world",
+        config: true,
+        restricted: true,
+        type: Boolean,
+        default: true
+    });
+
+    game.settings.register(MODULE_ID, SETTINGS.DAMAGE_VIGNETTE_ENABLED, {
+        name: "Damage Flash Vignette",
+        hint: "Flash a crimson peripheral border when a combatant takes heavy or fatal damage.",
+        scope: "world",
+        config: true,
+        restricted: true,
+        type: Boolean,
+        default: true
+    });
+
+    game.settings.register(MODULE_ID, SETTINGS.SCREEN_SHAKE_RECIPIENT, {
+        name: "Camera Impact Recipients",
+        hint: "Choose which connected users feel single-target camera shake and crimson vignette flashes.",
+        scope: "world",
+        config: true,
+        restricted: true,
+        type: String,
+        choices: {
+            [SHAKE_RECIPIENT.OWNER_AND_GM]: "Token Owner & GM",
+            [SHAKE_RECIPIENT.EVERYONE]: "All Players",
+            [SHAKE_RECIPIENT.GM_ONLY]: "GM Only"
+        },
+        default: SHAKE_RECIPIENT.OWNER_AND_GM
+    });
+
+    // ── 4. Client Preferences ────────────────────────────────
+    game.settings.register(MODULE_ID, SETTINGS.SCREEN_SHAKE_CLIENT, {
+        name: "Personal Screen Shake",
+        hint: "Allow camera shake effects on your screen. Uncheck to opt out locally for motion comfort.",
+        scope: "client",
+        config: true,
+        type: Boolean,
+        default: true
+    });
+
+    game.settings.register(MODULE_ID, SETTINGS.DAMAGE_VIGNETTE_CLIENT, {
+        name: "Personal Damage Vignette",
+        hint: "Allow crimson peripheral flashes on your screen when taking heavy damage.",
+        scope: "client",
+        config: true,
+        type: Boolean,
+        default: true
+    });
+
+    // ── 5. Scene Maintenance ─────────────────────────────────
     if (typeof game.settings?.registerMenu === "function") {
         game.settings.registerMenu(MODULE_ID, "clearSplatterMenu", {
             name: "Clear Splatter Decals",
@@ -233,14 +321,17 @@ export function bindSettingsLivePreview(controllers) {
         const form = root?.tagName === "FORM" ? root : root?.querySelector?.("form");
         if (!form) return;
 
-        // Ensure Clear Splatter Decals sits after Desaturate Defeated Tokens even in Foundry v13
+        // Ensure Clear Splatter Decals sits after the last setting row even in Foundry v13
         const clearBtn = form.querySelector(`button[data-key="${MODULE_ID}.clearSplatterMenu"]`);
-        const desatInput = form.querySelector(`[name="${MODULE_ID}.${SETTINGS.DEATH_DESATURATION_ENABLED}"]`);
+        const lastInput = form.querySelector(`[name="${MODULE_ID}.${SETTINGS.DAMAGE_VIGNETTE_CLIENT}"]`)
+            ?? form.querySelector(`[name="${MODULE_ID}.${SETTINGS.DEATH_DESATURATION_ENABLED}"]`);
         const clearRow = clearBtn?.closest?.(".form-group");
-        const desatRow = desatInput?.closest?.(".form-group");
-        if (clearRow && desatRow && clearRow !== desatRow && clearRow.parentElement === desatRow.parentElement) {
-            desatRow.insertAdjacentElement("afterend", clearRow);
+        const lastRow = lastInput?.closest?.(".form-group");
+        if (clearRow && lastRow && clearRow !== lastRow && clearRow.parentElement === lastRow.parentElement) {
+            lastRow.insertAdjacentElement("afterend", clearRow);
         }
+
+        injectShakePreviewButtons(form, root);
 
         const inputs = form.querySelectorAll(`[name^="${prefix}"]`);
         for (const input of inputs) {
@@ -289,6 +380,114 @@ export function bindSettingsLivePreview(controllers) {
 function _notifyPreview(controllers, key) {
     for (const ctrl of controllers) {
         try { ctrl.onSettingsPreview?.(key); } catch {}
+    }
+}
+
+/**
+ * Inject inline Preview buttons beside the token shake, screen shake, AoE blast shake,
+ * and damage flash vignette toggles in the Ionrift Bloodshed settings panel.
+ *
+ * @param {ParentNode} form
+ * @param {HTMLElement|null} [root=null]
+ */
+export function injectShakePreviewButtons(form, root = null) {
+    if (!form?.querySelector) return;
+
+    const windowEl = root?.closest?.(".application, .window-app") ?? root ?? form;
+
+    const previewSpecs = [
+        {
+            key: SETTINGS.TOKEN_SHAKE_ENABLED,
+            previewId: "tokenShake",
+            label: "Preview",
+            title: "Preview token impact recoil on the selected or first scene token",
+            onClick: () => {
+                const tok = globalThis.canvas?.tokens?.controlled?.[0]
+                    ?? globalThis.canvas?.tokens?.placeables?.[0]
+                    ?? null;
+                if (tok) {
+                    shakeToken(tok, {
+                        damageAmount: 18,
+                        maxHp: 40,
+                        weight: "heavy",
+                        scaleMode: getSetting(SETTINGS.SPLATTER_INTENSITY)
+                    });
+                }
+                globalThis.ui?.notifications?.info?.("Previewing token impact shake.");
+            }
+        },
+        {
+            key: SETTINGS.SCREEN_SHAKE_ENABLED,
+            previewId: "screenShake",
+            label: "Preview",
+            title: "Preview single-target camera impact shake",
+            onClick: () => {
+                previewScreenShake({
+                    scaleMode: getSetting(SETTINGS.SPLATTER_INTENSITY),
+                    appElement: windowEl
+                });
+            }
+        },
+        {
+            key: SETTINGS.AOE_SHAKE_ENABLED,
+            previewId: "aoeShake",
+            label: "Preview",
+            title: "Preview AoE blast wave tremor",
+            onClick: () => {
+                previewAoeShake({
+                    scaleMode: getSetting(SETTINGS.SPLATTER_INTENSITY),
+                    appElement: windowEl
+                });
+            }
+        },
+        {
+            key: SETTINGS.DAMAGE_VIGNETTE_ENABLED,
+            previewId: "damageVignette",
+            label: "Preview",
+            title: "Preview crimson damage flash vignette",
+            onClick: () => {
+                previewDamageVignette({
+                    scaleMode: getSetting(SETTINGS.SPLATTER_INTENSITY)
+                });
+            }
+        }
+    ];
+
+    for (const spec of previewSpecs) {
+        const input = form.querySelector(`[name="${MODULE_ID}.${spec.key}"]`);
+        const fields = input?.closest?.(".form-fields") ?? input?.parentElement;
+        if (!fields || fields.querySelector(`[data-bloodshed-preview="${spec.previewId}"]`)) continue;
+
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "ionrift-bloodshed-preview-btn";
+        btn.dataset.bloodshedPreview = spec.previewId;
+        btn.title = spec.title;
+        btn.style.cssText = [
+            "flex: 0 0 auto",
+            "width: auto",
+            "height: 24px",
+            "padding: 0 9px",
+            "margin-right: 6px",
+            "font-size: 0.75rem",
+            "line-height: 22px",
+            "display: inline-flex",
+            "align-items: center",
+            "gap: 5px",
+            "border-radius: 4px",
+            "background: rgba(255, 255, 255, 0.06)",
+            "border: 1px solid rgba(255, 255, 255, 0.14)",
+            "color: #e2e8f0",
+            "cursor: pointer"
+        ].join("; ");
+        btn.innerHTML = `<i class="fas fa-play" style="font-size: 0.65rem;"></i> <span>${spec.label}</span>`;
+        btn.addEventListener("click", (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            spec.onClick();
+        });
+
+        fields.insertBefore(btn, input);
     }
 }
 

@@ -52,6 +52,11 @@ import {
     cancelTokenShake,
     clearAllTokenShakes
 } from "../services/TokenShakeService.mjs";
+import {
+    isScreenImpactEnabled,
+    queueStrikeScreenImpact,
+    clearPendingScreenImpacts
+} from "../services/ScreenImpactService.mjs";
 import { getSetting } from "../settings.mjs";
 import { createSeededRng } from "../utils/prng.mjs";
 
@@ -176,6 +181,10 @@ function _isTokenShakeEnabled() {
     catch { return true; }
 }
 
+function _isAnyImpactEnabled() {
+    return _isEnabled() || _isTokenShakeEnabled() || isScreenImpactEnabled();
+}
+
 function _scaleMode() {
     try { return getSetting(SETTINGS.SPLATTER_INTENSITY) || SPLATTER_INTENSITY.VISCERAL; }
     catch { return SPLATTER_INTENSITY.VISCERAL; }
@@ -237,6 +246,7 @@ export class SplatterController {
             _cancelPendingStrikes();
             _clearAllTokensDeathDesaturation();
             clearAllTokenShakes();
+            clearPendingScreenImpacts();
             resetActorWoundServiceState();
             destroySplatter();
         },
@@ -296,7 +306,7 @@ export class SplatterController {
         },
 
         async "dnd5e.applyDamage"(actor, damageApplied, options) {
-            if (!_isEnabled() && !_isTokenShakeEnabled()) return;
+            if (!_isAnyImpactEnabled()) return;
             const amount = typeof damageApplied === "number" ? damageApplied : Number(damageApplied?.total ?? 1);
             if (amount < 0) {
                 if (_isEnabled()) {
@@ -312,7 +322,7 @@ export class SplatterController {
 
             const targetToken = _findTokenForActor(actor);
             if (!targetToken) return;
-            if (!shouldTokenSplatter(targetToken) && !_isTokenShakeEnabled()) return;
+            if (!shouldTokenSplatter(targetToken) && !_isTokenShakeEnabled() && !isScreenImpactEnabled()) return;
 
             const key = _actorKey(actor, targetToken);
             const currentHp = _readActorHp(actor);
@@ -339,7 +349,7 @@ export class SplatterController {
         },
 
         preUpdateActor(actor, changes, options) {
-            if ((!_isEnabled() && !_isTokenShakeEnabled()) || !actor?.id) return;
+            if (!_isAnyImpactEnabled() || !actor?.id) return;
             if (!_touchesHp(changes)) return;
             const currentHp = _readActorHp(actor);
             if (typeof currentHp === "number") {
@@ -358,7 +368,7 @@ export class SplatterController {
         },
 
         async updateActor(actor, changes, options) {
-            if ((!_isEnabled() && !_isTokenShakeEnabled()) || !actor?.id) return;
+            if (!_isAnyImpactEnabled() || !actor?.id) return;
 
             const flagChanges = changes?.flags?.[MODULE_ID];
             if (flagChanges && (FLAGS.ACTOR_WOUNDS in flagChanges || `-=${FLAGS.ACTOR_WOUNDS}` in flagChanges)) {
@@ -413,7 +423,7 @@ export class SplatterController {
             }
 
             if (!targetToken) return;
-            if (!shouldTokenSplatter(targetToken) && !_isTokenShakeEnabled()) return;
+            if (!shouldTokenSplatter(targetToken) && !_isTokenShakeEnabled() && !isScreenImpactEnabled()) return;
 
             const amount = prevHp - newHp;
             const explicitHitId = _extractHitId(options);
@@ -1268,6 +1278,7 @@ async function _triggerTokenStrike(actor, targetToken, damageAmount, newHp, expl
         targetToken,
         attackerToken,
         damageAmount,
+        newHp,
         maxHp,
         damageType,
         weapon,
@@ -1278,7 +1289,8 @@ async function _triggerTokenStrike(actor, targetToken, damageAmount, newHp, expl
         bioKey,
         weightKey,
         seed,
-        lethalOverlayHold
+        lethalOverlayHold,
+        options
     };
 
     if (options?._bloodshedImmediate || !_isDiceSoNiceActive()) {
@@ -1414,6 +1426,7 @@ async function _executeTokenStrike({
     targetToken,
     attackerToken,
     damageAmount,
+    newHp,
     maxHp,
     damageType,
     weapon,
@@ -1424,7 +1437,8 @@ async function _executeTokenStrike({
     bioKey,
     weightKey,
     seed,
-    lethalOverlayHold
+    lethalOverlayHold,
+    options
 }) {
     if (!targetToken || targetToken.destroyed || targetToken._destroyed) return;
     lethalOverlayHold?.notifyStrikeExecuted?.();
@@ -1438,6 +1452,19 @@ async function _executeTokenStrike({
             maxHp,
             weight: weightKey,
             scaleMode: _scaleMode()
+        });
+    }
+
+    if (isScreenImpactEnabled()) {
+        queueStrikeScreenImpact({
+            actor,
+            targetToken,
+            damageAmount,
+            newHp,
+            maxHp,
+            weightKey,
+            scaleMode: _scaleMode(),
+            options
         });
     }
 
