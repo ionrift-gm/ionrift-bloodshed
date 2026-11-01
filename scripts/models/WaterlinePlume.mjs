@@ -18,6 +18,10 @@ const WATER_BEHAVIOR_TYPE = "ionrift-waterline.waterFX";
 const MAX_SHORE_QUERY_MARGIN = 84;
 /** Max scene-px gap between rivulet samples; the renderer draws each sample plus a midpoint, so this keeps the narrowest trickle continuous. */
 export const RIVULET_SAMPLE_SPACING = 1.5;
+/** How far up the bank (scene px, beyond the swash band) landed blood still trickles into water. Kept tight so trickles start near the edge rather than leaping from mid-floor. */
+const RUNOFF_MARGIN_PAD = 10;
+const RUNOFF_MARGIN_MIN = 20;
+const RUNOFF_MARGIN_MAX = 48;
 
 const ARCHETYPE_DEFAULTS = {
     river:  { speed: 1.25, swashSurge: 18, shoreWaves: 0.45, flowAngle: 90 },
@@ -318,7 +322,7 @@ export function collectSceneWaterZones(bounds, rawRegions) {
         const shoreWaves = Number(liveU?.uShoreWaves ?? waterConfig.shoreWaves ?? waterConfig.foamIntensity ?? defaults.shoreWaves) || 0.45;
 
         const swashMargin = Math.max(16, Math.min(44, swashSurge * 1.05));
-        const runoffMargin = Math.max(36, Math.min(72, swashMargin + 26));
+        const runoffMargin = Math.max(RUNOFF_MARGIN_MIN, Math.min(RUNOFF_MARGIN_MAX, swashMargin + RUNOFF_MARGIN_PAD));
 
         let bottomElev = -Infinity;
         let topElev = Infinity;

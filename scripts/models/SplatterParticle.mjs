@@ -26,6 +26,9 @@ import {
     evaluateShoreSeepageAtProgress
 } from "./WaterlinePlume.mjs";
 
+/** Strike shrapnel size by dry kind. Bone chips are pale-edged but mostly dark, so they need extra size to read on a floor. */
+export const DRY_SHARD_SCALE = { skeleton: 1.5, construct: 1 };
+
 export {
     collectSceneWaterZones,
     queryWaterAt,
@@ -1501,11 +1504,12 @@ export function createSplatterBurstParticles(opts, maxCount = 150, rng = Math.ra
                 speed = (isGrit ? (0.75 + rng() * 1.55) : (1.0 + rng() * 2.0)) * weightCfg.speedMult * scaleCfg.velocityMult;
             }
 
+            const shardScale = DRY_SHARD_SCALE[palette.dryKind] ?? 1;
             if (isGrit) {
-                shardRadius = 0.85 + rng() * 0.75;
+                shardRadius = (0.85 + rng() * 0.75) * shardScale;
                 zVel = 1.2 + rng() * 1.3;
             } else {
-                shardRadius = (1.6 + rng() * 1.9) * Math.pow(Math.max(0.4, weightCfg.mult), 0.22);
+                shardRadius = (1.6 + rng() * 1.9) * Math.pow(Math.max(0.4, weightCfg.mult), 0.22) * shardScale;
                 zVel = 1.7 + rng() * 1.8;
             }
 
