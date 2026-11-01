@@ -102,7 +102,7 @@ export function reduceWoundRecordsForHealing(wounds, healAmount = 1, maxHp = nul
         : 0.25;
     const targetRemove = ratio >= 0.20 ? 2 : 1;
     const removeCount = Math.min(targetRemove, Math.max(0, wounds.length - 1));
-    const remaining = wounds.slice(removeCount).map(w => ({ ...w }));
+    const remaining = wounds.slice(removeCount).map(w => ({ ...w, dried: true }));
 
     if (remaining.length > 0) {
         const rank = {
@@ -127,8 +127,8 @@ export function reduceWoundRecordsForHealing(wounds, healAmount = 1, maxHp = nul
 /**
  * Clean an array of wound records for a Short Rest (partial clean) or Long Rest (full clean).
  * - Long Rest: removes 100% of wounds.
- * - Short Rest: removes the oldest half of wounds and downgrades remaining wounds by one tier
- *   (or downgrades a single heavy/critical wound so partial cleaning is still visible).
+ * - Short Rest: removes the oldest half of wounds, downgrades remaining wounds by one tier,
+ *   and converts them to dried battle stains (`dried: true`).
  * @param {Array<Object>} wounds
  * @param {"short"|"long"} [restType="long"]
  * @returns {Array<Object>}
@@ -138,7 +138,7 @@ export function cleanWoundRecordsForRest(wounds, restType = "long") {
     if (!Array.isArray(wounds) || wounds.length === 0) return [];
 
     if (wounds.length === 1) {
-        const only = { ...wounds[0] };
+        const only = { ...wounds[0], dried: true };
         if (only.wt === HIT_WEIGHT.CRITICAL) {
             only.wt = HIT_WEIGHT.STANDARD;
             return [only];
@@ -152,7 +152,7 @@ export function cleanWoundRecordsForRest(wounds, restType = "long") {
 
     const removeCount = Math.ceil(wounds.length / 2);
     const remaining = wounds.slice(removeCount).map(w => {
-        const copy = { ...w };
+        const copy = { ...w, dried: true };
         const downgraded = stepDownWoundWeight(copy.wt || HIT_WEIGHT.STANDARD);
         copy.wt = downgraded || HIT_WEIGHT.GRAZE;
         return copy;
@@ -447,7 +447,7 @@ export function syncTokenWounds(token, options = {}) {
         return;
     }
 
-    const expectedKeys = wounds.map(w => `${w.seed}:${w.wt || HIT_WEIGHT.STANDARD}`);
+    const expectedKeys = wounds.map(w => `${w.seed}:${w.wt || HIT_WEIGHT.STANDARD}${w.dried ? ":dried" : ""}`);
     const existingKeys = getTokenOverlayStampKeys(token.id);
     if (existingKeys) {
         const matches = existingKeys.size === expectedKeys.length
@@ -483,6 +483,7 @@ export function syncTokenWounds(token, options = {}) {
             swingParity,
             swingTheta,
             moreBlood,
+            dried: Boolean(w.dried),
             seed: w.seed,
             animateDrips: false,
             rng

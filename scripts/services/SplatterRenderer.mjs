@@ -62,6 +62,42 @@ export function shiftBloodTone(hexColor, factor) {
 }
 
 /**
+ * Compute oxidized, coagulated dried battle-stain tones (`smudgeColor` and `crustColor`)
+ * from a creature palette so post-heal marks read as weathered battle grime rather than fresh wounds.
+ * @param {Object} [palette=PALETTES.humanoid]
+ * @param {number} [rustShift=0.78]
+ * @returns {{smudgeColor: number, crustColor: number, baseAlpha: number}}
+ */
+export function resolveDriedBloodTones(palette = PALETTES.humanoid, rustShift = 0.78) {
+    const baseHex = Number.isFinite(palette?.primary) ? palette.primary : 0x9E1322;
+    const r0 = (baseHex >> 16) & 0xFF;
+    const g0 = (baseHex >> 8) & 0xFF;
+    const b0 = baseHex & 0xFF;
+
+    const isRedDominant = r0 > g0 * 1.4 && r0 > b0 * 1.4;
+    const targetR = isRedDominant ? 0x3A : 0x28;
+    const targetG = isRedDominant ? 0x18 : 0x1F;
+    const targetB = isRedDominant ? 0x11 : 0x1A;
+    const shift = Math.max(0, Math.min(1, isRedDominant ? rustShift : rustShift * 0.75));
+
+    const sr = Math.max(0, Math.min(255, Math.round(r0 + (targetR - r0) * shift)));
+    const sg = Math.max(0, Math.min(255, Math.round(g0 + (targetG - g0) * shift)));
+    const sb = Math.max(0, Math.min(255, Math.round(b0 + (targetB - b0) * shift)));
+    const smudgeColor = (sr << 16) | (sg << 8) | sb;
+
+    const cr = Math.max(0, sr - 14);
+    const cg = Math.max(0, sg - 6);
+    const cb = Math.max(0, sb - 5);
+    const crustColor = (cr << 16) | (cg << 8) | cb;
+
+    return {
+        smudgeColor,
+        crustColor,
+        baseAlpha: 0.34
+    };
+}
+
+/**
  * Stamp a soft, multi-step feathered interior pooling gradient onto the pooling Graphics layer.
  * Uses 4 concentric circles inside `[0.22r .. 0.72r]` at low per-step alpha (`~0.045`) and `0`
  * on the outer rim (`0.72r .. 1.00r`) so individual droplets have no visible inner ring while
@@ -540,6 +576,179 @@ export function resolveVisibleTokenPoint(targetX, targetY, anchorCx, anchorCy, t
 }
 
 /**
+ * Render oxidized, coagulated post-heal battle grime (`dried: true`) onto a token overlay.
+ * Removes open trauma geometry (slashes, punctures, craters, and active gravity drips) and
+ * stamps low-opacity matte rust-umber smudges & spatter flecks biased toward the collar/rim
+ * on round portraits or snapped to opaque pauldrons/cloak on top-down tokens.
+ * @param {PIXI.Graphics} gfx
+ * @param {Object} opts
+ * @param {() => number} [rng=Math.random]
+ * @returns {Array} Empty array (dried stains never spawn active drips)
+ */
+export function drawDriedTokenStainGfx(gfx, opts, rng = Math.random) {
+    ensureGraphicsCompat(gfx);
+    const {
+        cx, cy,
+        tokenRadius = 36,
+        angle = 0,
+        weightCfg = resolveHitWeight(opts),
+        palette = PALETTES.humanoid,
+        swingParity = 1,
+        swingTheta = 0.75,
+        isVisiblePixel = null,
+        visibleCx = cx,
+        visibleCy = cy,
+        hasTransparency = false,
+        priorWounds = null,
+        moreBlood = false
+    } = opts;
+
+    const volumeMult = moreBlood ? 1.65 : 1.0;
+    const anchorCx = Number.isFinite(visibleCx) ? visibleCx : cx;
+    const anchorCy = Number.isFinite(visibleCy) ? visibleCy : cy;
+
+    if (palette.material === "dry") {
+        // Mended constructs & skeletons retain a faint hairline scar without deep shatter craters
+        const cutAngle = angle + swingParity * swingTheta + (rng() - 0.5) * 0.25;
+        const perp = cutAngle + Math.PI / 2;
+        const flankShift = tokenRadius * (rng() - 0.5) * 0.42;
+        const halfLen = tokenRadius * (0.14 + rng() * 0.10);
+        const rawMidX = anchorCx + Math.cos(perp) * flankShift;
+        const rawMidY = anchorCy + Math.sin(perp) * flankShift;
+        const midPt = resolveVisibleTokenPoint(rawMidX, rawMidY, anchorCx, anchorCy, tokenRadius, isVisiblePixel, rng);
+        if (midPt.valid) {
+            drawTokenScratchLineGfx(
+                gfx,
+                midPt.x - Math.cos(cutAngle) * halfLen,
+                midPt.y - Math.sin(cutAngle) * halfLen,
+                midPt.x + Math.cos(cutAngle) * halfLen,
+                midPt.y + Math.sin(cutAngle) * halfLen,
+                0.85,
+                palette,
+                rng
+            );
+        }
+        return [];
+    }
+
+    const { smudgeColor, crustColor, baseAlpha } = resolveDriedBloodTones(palette, 0.78);
+    const edgeBias = 0.68;
+
+    let baseAngle = (angle + Math.PI) + (rng() - 0.5) * 0.90;
+    let targetDist;
+
+    if (!hasTransparency) {
+        // Round portrait token: bias toward lower hemisphere / collar / shoulder rim and clear central face
+        const lowerAngle = (Math.PI * 0.15) + rng() * (Math.PI * 0.70);
+        const normBase = Math.atan2(Math.sin(baseAngle), Math.cos(baseAngle));
+        const PositiveBase = normBase < 0 ? normBase + Math.PI * 2 : normBase;
+        baseAngle = PositiveBase * (1 - edgeBias) + lowerAngle * edgeBias;
+        const minFaceClearR = tokenRadius * (0.25 + 0.30 * edgeBias);
+        targetDist = minFaceClearR + rng() * Math.max(2, tokenRadius * 0.80 - minFaceClearR);
+    } else {
+        // Top-down token: clear central helmet/head crown and anchor on pauldrons, torso armor, or cloak
+        const minCrownClear = tokenRadius * (0.22 + 0.16 * edgeBias);
+        targetDist = minCrownClear + rng() * (tokenRadius * 0.42);
+    }
+
+    let rawX = anchorCx + Math.cos(baseAngle) * targetDist;
+    let rawY = anchorCy + Math.sin(baseAngle) * targetDist;
+
+    if (Array.isArray(priorWounds) && priorWounds.length > 0) {
+        const minSep = tokenRadius * 0.32;
+        for (let i = 0; i < priorWounds.length; i++) {
+            const pw = priorWounds[i];
+            const dx = rawX - pw.x;
+            const dy = rawY - pw.y;
+            const d = Math.hypot(dx, dy);
+            if (d < minSep) {
+                const pushA = d > 0.5 ? Math.atan2(dy, dx) : (i * 2.39996 + 0.8);
+                rawX += Math.cos(pushA) * (minSep - d + 2.0);
+                rawY += Math.sin(pushA) * (minSep - d + 2.0);
+            }
+        }
+    }
+
+    const anchorPt = resolveVisibleTokenPoint(rawX, rawY, anchorCx, anchorCy, tokenRadius, isVisiblePixel, rng);
+    if (!anchorPt.valid) return [];
+    if (Array.isArray(priorWounds)) {
+        priorWounds.push({ x: anchorPt.x, y: anchorPt.y });
+    }
+
+    // 1. Soft, low-alpha multi-lobe dried fabric/armor smudge (matte, zero wet pooling)
+    const smudgeLobes = 3 + (weightCfg.mult >= 1.0 ? 1 : 0);
+    for (let b = 0; b < smudgeLobes; b++) {
+        const ba = baseAngle + (rng() - 0.5) * 1.45;
+        const bd = rng() * (tokenRadius * 0.16);
+        const lPt = resolveVisibleTokenPoint(
+            anchorPt.x + Math.cos(ba) * bd,
+            anchorPt.y + Math.sin(ba) * bd,
+            anchorCx,
+            anchorCy,
+            tokenRadius,
+            isVisiblePixel,
+            rng
+        );
+        if (!lPt.valid) continue;
+
+        const baseR = (2.1 + rng() * 2.2) * Math.max(0.75, Math.min(1.25, 0.80 + weightCfg.mult * 0.25));
+        const lobeAlpha = baseAlpha * (0.34 + rng() * 0.14);
+
+        // Outer feathered crust halo + inner matte smudge core
+        gfx.beginFill(crustColor, lobeAlpha * 0.65);
+        gfx.drawCircle(lPt.x, lPt.y, baseR * 1.28);
+        gfx.endFill();
+
+        gfx.beginFill(smudgeColor, lobeAlpha);
+        gfx.drawCircle(lPt.x, lPt.y, baseR * 0.82);
+        gfx.endFill();
+    }
+
+    // 2. Oxidized matte micro-spatter flecks around the smudge
+    const dryFleckCount = Math.max(6, Math.round((8 + weightCfg.mult * 4) * volumeMult));
+    const faceClearCenterY = cy - tokenRadius * 0.10;
+    const clearFaceR = tokenRadius * 0.34 * edgeBias;
+
+    for (let f = 0; f < dryFleckCount; f++) {
+        const fa = rng() * Math.PI * 2;
+        const fd = 2.2 + Math.pow(rng(), 0.85) * (tokenRadius * 0.30);
+        let fx = anchorPt.x + Math.cos(fa) * fd;
+        let fy = anchorPt.y + Math.sin(fa) * fd;
+
+        if (!hasTransparency) {
+            const dfx = fx - cx;
+            const dfy = fy - faceClearCenterY;
+            const distFromFace = Math.hypot(dfx, dfy);
+            if (distFromFace < clearFaceR && distFromFace > 0.05) {
+                fx = cx + (dfx / distFromFace) * clearFaceR;
+                fy = faceClearCenterY + (dfy / distFromFace) * clearFaceR;
+            }
+        }
+
+        const fPt = resolveVisibleTokenPoint(fx, fy, anchorCx, anchorCy, tokenRadius, isVisiblePixel, rng);
+        if (!fPt.valid) continue;
+
+        const fr = 0.55 + rng() * 1.05;
+        const fleckColor = (f % 2 === 0) ? crustColor : smudgeColor;
+        const fleckAlpha = baseAlpha * (0.72 + rng() * 0.32);
+
+        gfx.beginFill(fleckColor, fleckAlpha);
+        gfx.drawCircle(fPt.x, fPt.y, fr);
+        if (rng() < 0.42) {
+            const lobeA = rng() * Math.PI * 2;
+            gfx.drawCircle(
+                fPt.x + Math.cos(lobeA) * fr * 0.48,
+                fPt.y + Math.sin(lobeA) * fr * 0.48,
+                fr * 0.62
+            );
+        }
+        gfx.endFill();
+    }
+
+    return [];
+}
+
+/**
  * Draw token wounds/flecks (fluid creatures) OR battle scratches/fractures (dry constructs & skeletons)
  * onto a token's local overlay PIXI.Graphics centered at `(cx, cy)`.
  * @param {PIXI.Graphics} gfx
@@ -548,6 +757,9 @@ export function resolveVisibleTokenPoint(targetX, targetY, anchorCx, anchorCy, t
  */
 export function drawTokenOverlayMarksGfx(gfx, opts, rng = Math.random) {
     ensureGraphicsCompat(gfx);
+    if (opts?.dried) {
+        return drawDriedTokenStainGfx(gfx, opts, rng);
+    }
     const {
         cx, cy,
         tokenRadius = 36,

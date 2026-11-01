@@ -315,6 +315,7 @@ export class SplatterController {
                         enableTokenMarks: _isTokenMarksEnabled(),
                         moreBlood: _isMoreBloodEnabled()
                     });
+                    if (targetToken) syncTokenWaterLeak(targetToken);
                 }
                 return;
             }
@@ -346,6 +347,7 @@ export class SplatterController {
                 enableTokenMarks: _isTokenMarksEnabled(),
                 moreBlood: _isMoreBloodEnabled()
             });
+            if (targetToken) syncTokenWaterLeak(targetToken);
         },
 
         preUpdateActor(actor, changes, options) {

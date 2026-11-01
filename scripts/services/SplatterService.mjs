@@ -800,6 +800,7 @@ function _consumeTokenOverlayRng(token, opts) {
         swingParity: opts.swingParity ?? 1,
         swingTheta: opts.swingTheta ?? 0.75,
         moreBlood: Boolean(opts.moreBlood),
+        dried: Boolean(opts.dried),
         isVisiblePixel: visCtx?.isVisiblePixel ?? null,
         visibleCx: visCtx?.visibleCx ?? (w / 2),
         visibleCy: visCtx?.visibleCy ?? (h / 2),
@@ -835,6 +836,7 @@ export function stampTokenOverlay(opts) {
 
     const seed = opts.seed;
     const wtKey = opts.weightCfg?.key ?? opts.weight ?? "standard";
+    const isDried = Boolean(opts.dried);
     if (seed !== undefined && seed !== null && entry.stampedSeeds.has(seed)) {
         _consumeTokenOverlayRng(token, opts);
         return;
@@ -873,7 +875,7 @@ export function stampTokenOverlay(opts) {
 
     if (seed !== undefined && seed !== null) {
         entry.stampedSeeds.add(seed);
-        entry.stampedKeys.add(`${seed}:${wtKey}`);
+        entry.stampedKeys.add(`${seed}:${wtKey}${isDried ? ":dried" : ""}`);
     }
 
     entry.stampedSpecs.push({
@@ -885,12 +887,13 @@ export function stampTokenOverlay(opts) {
         swingParity: opts.swingParity ?? 1,
         swingTheta: opts.swingTheta ?? 0.75,
         moreBlood: Boolean(opts.moreBlood),
+        dried: isDried,
         seed
     });
 
     if (!Array.isArray(entry.woundCenters)) entry.woundCenters = [];
     const visCtx = _createTokenVisibilityContext(token, entry);
-    const animateDrips = Boolean(opts.animateDrips && canvas?.app?.ticker);
+    const animateDrips = Boolean(!isDried && opts.animateDrips && canvas?.app?.ticker);
     const gfx = new PIXI.Graphics();
     const poolGfx = new PIXI.Graphics();
     gfx._poolGfx = poolGfx;
@@ -905,6 +908,7 @@ export function stampTokenOverlay(opts) {
         swingParity: opts.swingParity ?? 1,
         swingTheta: opts.swingTheta ?? 0.75,
         moreBlood: Boolean(opts.moreBlood),
+        dried: isDried,
         isVisiblePixel: visCtx?.isVisiblePixel ?? null,
         visibleCx: visCtx?.visibleCx ?? (entry.w / 2),
         visibleCy: visCtx?.visibleCy ?? (entry.h / 2),
@@ -920,7 +924,7 @@ export function stampTokenOverlay(opts) {
     poolGfx.destroy();
     gfx.destroy();
 
-    if (!opts._isHealMopUp) {
+    if (!opts._isHealMopUp && !isDried) {
         entry.healedResidual = false;
     }
 
@@ -949,7 +953,7 @@ export function stampTokenOverlay(opts) {
 
 /**
  * Mop up a couple of stamped wound marks on an unlinked token overlay while always
- * retaining at least 1 residual blood mark so healed combatants still show blood.
+ * retaining at least 1 residual dried blood stain so healed combatants still show battle grime.
  * @param {Token} token
  * @param {number} [maxToRemove=2]
  */
@@ -968,10 +972,11 @@ export function mopUpTokenOverlayMarks(token, maxToRemove = 2) {
                 : (curKey === "heavy" ? "standard" : "graze");
             return {
                 ...spec,
+                dried: true,
                 weightCfg: resolveHitWeight({ weight: nextKey })
             };
         }
-        return { ...spec };
+        return { ...spec, dried: true };
     });
 
     clearTokenOverlay(token.id);
@@ -1067,6 +1072,7 @@ export function resolveTokenDamageSeverity(token) {
     if (entry && Array.isArray(entry.stampedSpecs) && entry.stampedSpecs.length > 0) {
         const wtScores = { graze: 0.16, standard: 0.28, heavy: 0.46, critical: 0.68 };
         for (const spec of entry.stampedSpecs) {
+            if (spec?.dried) continue;
             const k = spec.weightCfg?.key ?? "standard";
             woundScore += (wtScores[k] ?? 0.28);
         }
@@ -1076,10 +1082,86 @@ export function resolveTokenDamageSeverity(token) {
     return woundScore;
 }
 
+function _washDriedTokenStainsInWater(token, tokenId, actor, palette, cx, cy, tokenRadius, wq) {
+    if (!wq?.inWater || !palette || palette.material === "dry") return false;
+
+    let washedAny = false;
+    const doc = token?.document ?? token;
+    const isLinked = doc?.actorLink !== false;
+
+    if (isLinked && actor) {
+        const worldActor = (actor.id && game?.actors?.get?.(actor.id)) || actor;
+        let rawWounds;
+        if (typeof worldActor.getFlag === "function") {
+            try { rawWounds = worldActor.getFlag(MODULE_ID, FLAGS.ACTOR_WOUNDS); } catch {}
+        }
+        if (rawWounds === undefined) {
+            rawWounds = worldActor.flags?.[MODULE_ID]?.[FLAGS.ACTOR_WOUNDS];
+        }
+        if (Array.isArray(rawWounds) && rawWounds.some(w => Boolean(w?.dried))) {
+            const activeWounds = rawWounds.filter(w => !w?.dried);
+            worldActor.flags ??= {};
+            worldActor.flags[MODULE_ID] ??= {};
+            worldActor.flags[MODULE_ID][FLAGS.ACTOR_WOUNDS] = activeWounds;
+            if (typeof worldActor.setFlag === "function") {
+                try {
+                    const res = worldActor.setFlag(MODULE_ID, FLAGS.ACTOR_WOUNDS, activeWounds);
+                    if (res && typeof res.catch === "function") res.catch(() => {});
+                } catch {}
+            }
+            washedAny = true;
+        }
+    }
+
+    const entry = _tokenOverlays.get(tokenId);
+    if (entry && (entry.healedResidual || (Array.isArray(entry.stampedSpecs) && entry.stampedSpecs.some(s => Boolean(s?.dried))))) {
+        const activeSpecs = Array.isArray(entry.stampedSpecs)
+            ? entry.stampedSpecs.filter(s => !s?.dried)
+            : [];
+        clearTokenOverlay(tokenId);
+        for (const s of activeSpecs) {
+            stampTokenOverlay({
+                ...s,
+                token,
+                tokenId,
+                animateDrips: false,
+                _isRestamp: true,
+                rng: createSeededRng(s.seed)
+            });
+        }
+        washedAny = true;
+    }
+
+    if (washedAny) {
+        if (!_renderTexture || !_waterLayer || _waterLayer.destroyed) {
+            _initLayers();
+        }
+        const seedNum = Array.from(String(tokenId)).reduce((acc, ch) => ((acc * 37 + ch.charCodeAt(0)) % 2147483646), 131);
+        const washPlume = createWaterPlumeSpec({
+            kind: "droplet",
+            x: cx,
+            y: cy,
+            r: Math.max(2.6, tokenRadius * 0.11),
+            smearLen: tokenRadius * 0.32,
+            angle: wq.flowAngleRad ?? 0,
+            waterQuery: wq,
+            palette,
+            color: palette.primary
+        }, createSeededRng(seedNum));
+        if (washPlume) {
+            _enqueueWaterPlume(washPlume, _now());
+            if (_activeWaterPlumes.length > 0 && !_tickerBound) {
+                _bindTicker();
+            }
+        }
+    }
+
+    return washedAny;
+}
+
 /**
- * Synchronize a damaged token's continuous in-water blood leak (proportional to its damage severity).
- * Starts or updates the water leak when the damaged token is standing in water, or fades it out
- * when the token leaves water or is healed to full.
+ * Synchronize a damaged token's continuous in-water blood leak (proportional to its damage severity),
+ * or wash off dried post-heal battle stains when the token wades into an `ionrift-waterline` zone.
  * @param {Token|TokenDocument|string} tokenOrId
  * @param {Array<Object>|null} [explicitWaterZones=null]
  */
@@ -1099,8 +1181,9 @@ export function syncTokenWaterLeak(tokenOrId, explicitWaterZones = null) {
         return;
     }
 
-    const severity = resolveTokenDamageSeverity(token);
     const doc = token.document ?? token;
+    const actor = token.actor ?? doc?.actor ?? null;
+    const palette = resolvePalette(resolveBiologyKey(actor));
     const gridSize = canvas?.grid?.size ?? 100;
     const w = token.w ?? token.bounds?.width ?? ((doc?.width ?? 1) * gridSize);
     const h = token.h ?? token.bounds?.height ?? ((doc?.height ?? 1) * gridSize);
@@ -1111,7 +1194,13 @@ export function syncTokenWaterLeak(tokenOrId, explicitWaterZones = null) {
 
     const zones = Array.isArray(explicitWaterZones) ? explicitWaterZones : collectSceneWaterZones();
     const wq = zones.length > 0 ? queryWaterAt(cx, cy, zones) : null;
-    const tokenRadius = resolveVisualTokenRadius(token, token.actor ?? doc?.actor, w, h);
+    const tokenRadius = resolveVisualTokenRadius(token, actor, w, h);
+
+    if (wq?.inWater) {
+        _washDriedTokenStainsInWater(token, tokenId, actor, palette, cx, cy, tokenRadius, wq);
+    }
+
+    const severity = resolveTokenDamageSeverity(token);
     const inWaterOrEdge = Boolean(wq && (wq.inWater || wq.signedDist >= -tokenRadius * 0.45));
 
     if (!inWaterOrEdge || severity <= 0.05) {
@@ -1124,8 +1213,6 @@ export function syncTokenWaterLeak(tokenOrId, explicitWaterZones = null) {
         return;
     }
 
-    const actor = token.actor ?? doc?.actor ?? null;
-    const palette = resolvePalette(resolveBiologyKey(actor));
     const seedNum = Array.from(String(tokenId)).reduce((acc, ch) => ((acc * 31 + ch.charCodeAt(0)) % 2147483646), 73);
     const leakSpec = createTokenWaterLeakSpec({
         tokenId,
