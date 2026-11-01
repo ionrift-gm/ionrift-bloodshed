@@ -53,10 +53,24 @@ import {
     clearAllTokenShakes
 } from "../services/TokenShakeService.mjs";
 import { getSetting } from "../settings.mjs";
-import { createSeededRng, generateSeed } from "../utils/prng.mjs";
+import { createSeededRng } from "../utils/prng.mjs";
+
+const HIT_DEDUP_WINDOW_MS = 5000;
 
 /** @type {Map<string, number>} actorKey -> timestamp of last splatter to prevent double-firing */
 const _recentDamageEvents = new Map();
+
+/** @type {Map<string, number>} hitKey -> timestamp of last handled hit across hooks */
+const _recentHitKeys = new Map();
+
+/** @type {Map<string, string|null>} actorKey -> explicit hitId of the most recent hit on that actor */
+const _lastExplicitHitId = new Map();
+
+/** @type {Map<string, string|null>} actorKey -> hook source ("updateActor" | "applyDamage") of the most recent hit */
+const _lastDamageHookSource = new Map();
+
+/** @type {Map<object|string, Promise<void>>} scene key -> tail promise for serialised history flag writes */
+const _sceneHistoryWriteQueues = new Map();
 
 /** @type {Map<string, number>} actorKey -> pre-update HP value for generic HP delta detection */
 const _preUpdateHp = new Map();
@@ -209,6 +223,10 @@ export class SplatterController {
 
         canvasTearDown() {
             _recentDamageEvents.clear();
+            _recentHitKeys.clear();
+            _lastExplicitHitId.clear();
+            _lastDamageHookSource.clear();
+            _sceneHistoryWriteQueues.clear();
             _preUpdateHp.clear();
             _knownActorHp.clear();
             _preMoveTokenPos.clear();
@@ -277,7 +295,7 @@ export class SplatterController {
             }
         },
 
-        "dnd5e.applyDamage"(actor, damageApplied, options) {
+        async "dnd5e.applyDamage"(actor, damageApplied, options) {
             if (!_isEnabled() && !_isTokenShakeEnabled()) return;
             const amount = typeof damageApplied === "number" ? damageApplied : Number(damageApplied?.total ?? 1);
             if (amount < 0) {
@@ -297,14 +315,16 @@ export class SplatterController {
             if (!shouldTokenSplatter(targetToken) && !_isTokenShakeEnabled()) return;
 
             const key = _actorKey(actor, targetToken);
-            _markActorDamaged(key);
+            const currentHp = _readActorHp(actor);
+            const explicitHitId = _extractHitId(options);
+            const hitKey = _buildHitKey(actor, targetToken, amount, currentHp, options);
+            if (!_claimDamageHit(key, hitKey, explicitHitId, "applyDamage", options)) return;
 
             const damageType = _extractDamageType(options);
-            const currentHp = _readActorHp(actor);
             if (typeof currentHp === "number" && currentHp <= 0) {
                 _scheduleDefeatedNpcOverlayAssurance(actor, targetToken, options);
             }
-            _triggerTokenStrike(actor, targetToken, amount, currentHp, damageType, options?.attacker, options);
+            await _triggerTokenStrike(actor, targetToken, amount, currentHp, damageType, options?.attacker, options, hitKey);
         },
 
         "dnd5e.healActor"(actor, healingApplied) {
@@ -337,7 +357,7 @@ export class SplatterController {
             }
         },
 
-        updateActor(actor, changes, options) {
+        async updateActor(actor, changes, options) {
             if ((!_isEnabled() && !_isTokenShakeEnabled()) || !actor?.id) return;
 
             const flagChanges = changes?.flags?.[MODULE_ID];
@@ -392,14 +412,15 @@ export class SplatterController {
                 _scheduleDefeatedNpcOverlayAssurance(actor, targetToken, options);
             }
 
-            if (_wasRecentlyDamaged(key)) return;
             if (!targetToken) return;
             if (!shouldTokenSplatter(targetToken) && !_isTokenShakeEnabled()) return;
 
-            _markActorDamaged(key);
-
             const amount = prevHp - newHp;
-            _triggerTokenStrike(actor, targetToken, amount, newHp, null, null, options);
+            const explicitHitId = _extractHitId(options);
+            const hitKey = _buildHitKey(actor, targetToken, amount, newHp, options);
+            if (!_claimDamageHit(key, hitKey, explicitHitId, "updateActor", options)) return;
+
+            await _triggerTokenStrike(actor, targetToken, amount, newHp, null, null, options, hitKey);
         },
 
         preUpdateToken(tokenDoc, changes) {
@@ -419,7 +440,7 @@ export class SplatterController {
             _knownTokenPos.set(tokenDoc.id, snap);
         },
 
-        updateToken(tokenDoc, changes) {
+        async updateToken(tokenDoc, changes) {
             if (!tokenDoc?.id) return;
             _snapshotAllSceneTokens({ excludeTokenId: tokenDoc.id });
 
@@ -484,7 +505,7 @@ export class SplatterController {
                 });
             }
 
-            _appendSceneHistory({
+            await _appendSceneHistory({
                 k: "t",
                 pts: [Math.round(start.x), Math.round(start.y), Math.round(endX), Math.round(endY)],
                 r: Math.round(tokenRadius),
@@ -666,6 +687,17 @@ export class SplatterController {
     static resolveAttacker(targetActor, options = {}) {
         const targetToken = _findTokenForActor(targetActor);
         return _resolveAttacker(targetActor, targetToken, options);
+    }
+
+    static buildHitKey(actor, targetToken, damageAmount, newHp, options) {
+        return _buildHitKey(actor, targetToken, damageAmount, newHp, options);
+    }
+
+    static deriveStrikeSeed(actorOrHitKey, targetToken, damageAmount, newHp, options) {
+        if (typeof actorOrHitKey === "string") {
+            return _seedFromHitKey(actorOrHitKey);
+        }
+        return _deriveStrikeSeed(actorOrHitKey, targetToken, damageAmount, newHp, options);
     }
 
     static onSettingsPreview() {
@@ -1217,7 +1249,7 @@ function _hadRecentCardOrDiceActivity(windowMs = 4500) {
     return false;
 }
 
-function _triggerTokenStrike(actor, targetToken, damageAmount, newHp, explicitDamageType, explicitAttacker, options) {
+async function _triggerTokenStrike(actor, targetToken, damageAmount, newHp, explicitDamageType, explicitAttacker, options, hitKey = null) {
     _ensureDsnObserver();
     const initialCenter = _getTokenCenter(targetToken);
     let angle;
@@ -1233,7 +1265,7 @@ function _triggerTokenStrike(actor, targetToken, damageAmount, newHp, explicitDa
     const damageType = explicitDamageType || _extractDamageType(options, attackerToken);
     const weapon = _normalizeWeaponShape(damageType);
 
-    const seed = _deriveStrikeSeed(actor, targetToken, damageAmount, newHp, options);
+    const seed = _deriveStrikeSeed(actor, targetToken, damageAmount, newHp, options, hitKey);
     const rng = createSeededRng(seed);
     if (typeof angle !== "number") {
         angle = rng() * Math.PI * 2;
@@ -1274,11 +1306,11 @@ function _triggerTokenStrike(actor, targetToken, damageAmount, newHp, explicitDa
     };
 
     if (options?._bloodshedImmediate || !_isDiceSoNiceActive()) {
-        _executeTokenStrike(strikeContext);
+        await _executeTokenStrike(strikeContext);
         return;
     }
 
-    _scheduleTokenStrikeWithGrace(strikeContext);
+    await _scheduleTokenStrikeWithGrace(strikeContext);
 }
 
 function _scheduleTokenStrikeWithGrace(strikeContext) {
@@ -1289,6 +1321,11 @@ function _scheduleTokenStrikeWithGrace(strikeContext) {
     let pollTimer = null;
     let graceTimer = null;
     let safetyTimer = null;
+    let resolveDone = null;
+
+    const donePromise = new Promise(resolve => {
+        resolveDone = resolve;
+    });
 
     const cleanup = () => {
         if (hookId !== null && typeof Hooks?.off === "function") {
@@ -1319,6 +1356,7 @@ function _scheduleTokenStrikeWithGrace(strikeContext) {
     const cancel = () => {
         cancelled = true;
         cleanup();
+        resolveDone?.();
     };
 
     if (tokenId) {
@@ -1335,7 +1373,9 @@ function _scheduleTokenStrikeWithGrace(strikeContext) {
         cleanup();
         if (graceMs <= 0) {
             if (!cancelled && !targetToken?.destroyed && !targetToken?._destroyed) {
-                _executeTokenStrike(strikeContext);
+                Promise.resolve(_executeTokenStrike(strikeContext)).finally(() => resolveDone?.());
+            } else {
+                resolveDone?.();
             }
             return;
         }
@@ -1351,7 +1391,9 @@ function _scheduleTokenStrikeWithGrace(strikeContext) {
             if (cancelled) return;
             cleanup();
             if (!targetToken?.destroyed && !targetToken?._destroyed) {
-                _executeTokenStrike(strikeContext);
+                Promise.resolve(_executeTokenStrike(strikeContext)).finally(() => resolveDone?.());
+            } else {
+                resolveDone?.();
             }
         }, graceMs);
     };
@@ -1387,9 +1429,11 @@ function _scheduleTokenStrikeWithGrace(strikeContext) {
             fireAfterGrace(IMPACT_SETTLE_GRACE_MS);
         }, IMPACT_DICE_TIMEOUT_MS);
     }, 80);
+
+    return donePromise;
 }
 
-function _executeTokenStrike({
+async function _executeTokenStrike({
     actor,
     targetToken,
     attackerToken,
@@ -1430,38 +1474,7 @@ function _executeTokenStrike({
     const activeLevelId = canvas?.level?.id ?? null;
     const isOnViewedLevel = !activeLevelId || !tokenLevelId || tokenLevelId === activeLevelId;
 
-    _appliedHistorySeeds.add(seed);
-
-    if (isOnViewedLevel) {
-        spawnSplatter({
-            x: center.x,
-            y: center.y,
-            tokenW,
-            tokenH,
-            tokenRadius,
-            token: targetToken,
-            tokenId: targetToken.id,
-            actor,
-            biology: bioKey,
-            angle,
-            type: damageType,
-            weapon,
-            weight: weightKey,
-            damageAmount,
-            maxHp,
-            scaleMode: _scaleMode(),
-            moreBlood: _isMoreBloodEnabled(),
-            intensity: _intensityMultiplier(),
-            tint: resolveSplatterTint(damageType, creatureType),
-            enableTokenMarks: _isTokenMarksEnabled(),
-            swingParity,
-            swingTheta,
-            elevation: tokenElevation,
-            seed
-        });
-    }
-
-    _appendSceneHistory({
+    const eventRecord = {
         k: "s",
         x: Math.round(center.x),
         y: Math.round(center.y),
@@ -1475,34 +1488,83 @@ function _executeTokenStrike({
         st: Number(swingTheta.toFixed(3)),
         ...(tokenLevelId ? { lvl: tokenLevelId } : {}),
         seed
-    });
+    };
+
+    _appliedHistorySeeds.add(seed);
+
+    if (isOnViewedLevel) {
+        spawnSplatter({
+            x: eventRecord.x,
+            y: eventRecord.y,
+            tokenW,
+            tokenH,
+            tokenRadius: eventRecord.r,
+            token: targetToken,
+            tokenId: targetToken.id,
+            actor,
+            biology: bioKey,
+            angle: eventRecord.a,
+            type: damageType,
+            weapon,
+            weight: weightKey,
+            damageAmount,
+            maxHp,
+            scaleMode: _scaleMode(),
+            moreBlood: _isMoreBloodEnabled(),
+            intensity: _intensityMultiplier(),
+            tint: resolveSplatterTint(damageType, creatureType),
+            enableTokenMarks: _isTokenMarksEnabled(),
+            swingParity,
+            swingTheta: eventRecord.st,
+            elevation: tokenElevation,
+            seed
+        });
+    }
 
     recordActorWound(actor, targetToken, {
-        a: angle,
+        a: eventRecord.a,
         w: weapon,
         wt: weightKey,
         bio: bioKey,
         sp: swingParity,
-        st: swingTheta,
+        st: eventRecord.st,
         seed
     });
+
+    await _appendSceneHistory(eventRecord);
 }
 
-function _clearSceneSplatter() {
+async function _clearSceneSplatter() {
     _cancelPendingStrikes();
     _appliedHistorySeeds.clear();
     clearDecals();
     clearSceneActorsWounds();
     clearAllTokenShakes();
-    if (game.user?.isGM && canvas?.scene?.unsetFlag) {
-        try { canvas.scene.unsetFlag(MODULE_ID, FLAGS.SCENE_HISTORY); } catch {}
+    const targetScene = canvas?.scene;
+    if (game.user?.isGM && targetScene?.unsetFlag) {
+        const queueKey = _sceneQueueKey(targetScene);
+        const prev = _sceneHistoryWriteQueues.get(queueKey);
+        const runUnset = async () => {
+            try { await targetScene.unsetFlag(MODULE_ID, FLAGS.SCENE_HISTORY); } catch {}
+        };
+        const next = prev ? prev.catch(() => {}).then(runUnset) : runUnset();
+        const tracked = next.finally(() => {
+            if (_sceneHistoryWriteQueues.get(queueKey) === tracked) {
+                _sceneHistoryWriteQueues.delete(queueKey);
+            }
+        });
+        _sceneHistoryWriteQueues.set(queueKey, tracked);
+        await tracked;
     }
 }
 
-function _appendSceneHistory(eventRecord) {
-    if (!game.user?.isGM || !canvas?.scene?.getFlag || !canvas?.scene?.setFlag) return;
+function _sceneQueueKey(scene) {
+    return scene?.id ?? scene?._id ?? scene;
+}
+
+async function _writeSceneHistoryRecord(targetScene, eventRecord) {
     try {
-        const existing = canvas.scene.getFlag(MODULE_ID, FLAGS.SCENE_HISTORY);
+        const existing = targetScene.getFlag(MODULE_ID, FLAGS.SCENE_HISTORY);
         const list = Array.isArray(existing) ? existing.slice() : [];
         if (eventRecord?.seed !== undefined && list.some(e => e?.seed === eventRecord.seed)) {
             return;
@@ -1511,10 +1573,28 @@ function _appendSceneHistory(eventRecord) {
         const trimmed = list.length > MAX_HISTORY_EVENTS
             ? list.slice(list.length - MAX_HISTORY_EVENTS)
             : list;
-        canvas.scene.setFlag(MODULE_ID, FLAGS.SCENE_HISTORY, trimmed);
+        await targetScene.setFlag(MODULE_ID, FLAGS.SCENE_HISTORY, trimmed);
     } catch {
         /* ignore persistence errors in headless or uninitialized scenes */
     }
+}
+
+function _appendSceneHistory(eventRecord, targetScene = canvas?.scene) {
+    if (!game.user?.isGM || !targetScene?.getFlag || !targetScene?.setFlag) {
+        return Promise.resolve();
+    }
+    const queueKey = _sceneQueueKey(targetScene);
+    const prev = _sceneHistoryWriteQueues.get(queueKey);
+    const next = prev
+        ? prev.catch(() => {}).then(() => _writeSceneHistoryRecord(targetScene, eventRecord))
+        : _writeSceneHistoryRecord(targetScene, eventRecord);
+    const tracked = next.finally(() => {
+        if (_sceneHistoryWriteQueues.get(queueKey) === tracked) {
+            _sceneHistoryWriteQueues.delete(queueKey);
+        }
+    });
+    _sceneHistoryWriteQueues.set(queueKey, tracked);
+    return tracked;
 }
 
 function _syncIncrementalSceneHistory(historyEvents) {
@@ -1648,38 +1728,88 @@ function _snapshotAllSceneTokens(opts = {}) {
     }
 }
 
-function _deriveStrikeSeed(actor, targetToken, damageAmount, newHp, options) {
-    if (typeof options?.seed === "number" && Number.isFinite(options.seed)) {
-        return options.seed >>> 0;
+function _extractHitId(options) {
+    if (!options || typeof options !== "object") return null;
+    const direct = options.hitKey
+        ?? options.hitId
+        ?? options.messageId
+        ?? options.chatMessageId
+        ?? options.updateId
+        ?? (typeof options.origin === "string" ? options.origin : options.origin?.id)
+        ?? (typeof options.originatingMessage === "string" ? options.originatingMessage : options.originatingMessage?.id)
+        ?? options.chatMessage?.id
+        ?? options.workflow?.id
+        ?? options.dnd5e?.messageId
+        ?? options.dnd5e?.itemUuid
+        ?? null;
+    if (direct !== null && direct !== undefined && String(direct).trim() !== "") {
+        return String(direct).trim();
+    }
+    return null;
+}
+
+function _findRecentChatMessageId(windowMs = HIT_DEDUP_WINDOW_MS) {
+    const msgs = game?.messages?.contents;
+    if (!Array.isArray(msgs) || !msgs.length) return null;
+    const now = Date.now();
+    for (let i = msgs.length - 1; i >= Math.max(0, msgs.length - 4); i--) {
+        const m = msgs[i];
+        const msgId = m?.id ?? m?._id;
+        if (!msgId) continue;
+        const ts = Number(m?.timestamp) || 0;
+        if (!ts || (now - ts) <= windowMs) {
+            return String(msgId);
+        }
+    }
+    return null;
+}
+
+function _buildHitKey(actor, targetToken, damageAmount, newHp, options) {
+    if (options && typeof options === "object" && typeof options._bloodshedHitKey === "string" && options._bloodshedHitKey) {
+        return options._bloodshedHitKey;
     }
     const key = _actorKey(actor, targetToken);
-    const woundCount = getActorWounds(actor, targetToken).length;
-    const timeBucket = Math.floor(Date.now() / 5000);
-    const sig = `${key}|${Math.round(Number(damageAmount) || 0)}|${typeof newHp === "number" ? Math.round(newHp) : "x"}|${woundCount}|${timeBucket}`;
+    const explicitId = _extractHitId(options);
+    let hitKey;
+    if (explicitId) {
+        hitKey = `${key}|${explicitId}`;
+    } else {
+        const recentMsgId = _findRecentChatMessageId();
+        const dmgPart = Math.round(Number(damageAmount) || 0);
+        const hpPart = typeof newHp === "number" && Number.isFinite(newHp) ? Math.round(newHp) : "x";
+        const woundCount = getActorWounds(actor, targetToken).length;
+        const timeBucket = Math.floor(Date.now() / 5000);
+        hitKey = recentMsgId
+            ? `${key}|msg:${recentMsgId}|${dmgPart}|${hpPart}|${woundCount}|${timeBucket}`
+            : `${key}|${dmgPart}|${hpPart}|${woundCount}|${timeBucket}`;
+    }
+    if (options && typeof options === "object") {
+        options._bloodshedHitKey = hitKey;
+    }
+    return hitKey;
+}
+
+function _seedFromHitKey(hitKey) {
+    const sig = String(hitKey || "unknown");
     let hash = 2166136261;
     for (let i = 0; i < sig.length; i++) {
         hash ^= sig.charCodeAt(i);
         hash = Math.imul(hash, 16777619);
     }
-    const candidate = (hash >>> 0) || 1;
-    if (!_appliedHistorySeeds.has(candidate)) {
-        return candidate;
+    return (hash >>> 0) || 1;
+}
+
+function _deriveStrikeSeed(actor, targetToken, damageAmount, newHp, options, hitKey = null) {
+    if (typeof options?.seed === "number" && Number.isFinite(options.seed)) {
+        return options.seed >>> 0;
     }
-    return generateSeed();
+    const resolvedKey = hitKey || _buildHitKey(actor, targetToken, damageAmount, newHp, options);
+    return _seedFromHitKey(resolvedKey);
 }
 
 function _deriveTrailSeed(tokenId, x1, y1, x2, y2) {
     const sig = `${tokenId}|${Math.round(x1)},${Math.round(y1)}->${Math.round(x2)},${Math.round(y2)}`;
-    let hash = 2166136261;
-    for (let i = 0; i < sig.length; i++) {
-        hash ^= sig.charCodeAt(i);
-        hash = Math.imul(hash, 16777619);
-    }
-    const candidate = (hash >>> 0) || 1;
-    if (!_appliedHistorySeeds.has(candidate)) {
-        return candidate;
-    }
-    return generateSeed();
+    return _seedFromHitKey(sig);
 }
 
 function _actorKey(actor, targetToken = null) {
@@ -2078,6 +2208,37 @@ function _wasRecentlyDamaged(actorKey) {
     const last = _recentDamageEvents.get(actorKey);
     if (!last) return false;
     return (Date.now() - last) < DEDUP_WINDOW_MS;
+}
+
+function _wasHitRecentlyHandled(hitKey) {
+    if (!hitKey) return false;
+    const last = _recentHitKeys.get(hitKey);
+    if (!last) return false;
+    return (Date.now() - last) < HIT_DEDUP_WINDOW_MS;
+}
+
+function _claimDamageHit(actorKey, hitKey, explicitHitId = null, hookSource = null, options = null) {
+    if (_wasHitRecentlyHandled(hitKey)) return false;
+    if (_wasRecentlyDamaged(actorKey)) {
+        const prevExplicit = _lastExplicitHitId.get(actorKey) ?? null;
+        const prevSource = _lastDamageHookSource.get(actorKey) ?? null;
+        const isDistinctExplicitHit = Boolean(explicitHitId && prevExplicit && explicitHitId !== prevExplicit);
+        const isImmediateSameHookSeq = Boolean(
+            options?._bloodshedImmediate
+            && hookSource === "applyDamage"
+            && prevSource === "applyDamage"
+        );
+        if (!isDistinctExplicitHit && !isImmediateSameHookSeq) return false;
+    }
+    _markActorDamaged(actorKey);
+    if (actorKey) {
+        _lastExplicitHitId.set(actorKey, explicitHitId ?? null);
+        _lastDamageHookSource.set(actorKey, hookSource ?? null);
+    }
+    if (hitKey) {
+        _recentHitKeys.set(hitKey, Date.now());
+    }
+    return true;
 }
 
 function _resolveHtmlRoot(html) {

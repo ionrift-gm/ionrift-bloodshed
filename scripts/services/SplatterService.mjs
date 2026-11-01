@@ -649,7 +649,7 @@ export function bakeHistoryBatch(events, options = {}) {
             const allowTokenStamp = typeof options.shouldStampToken === "function"
                 ? options.shouldStampToken(ev.tokId, ev)
                 : true;
-            if (enableTokenMarks && ev.tokId && allowTokenStamp) {
+            if (enableTokenMarks && ev.tokId) {
                 stampTokenOverlay({
                     tokenId: ev.tokId,
                     tokenRadius,
@@ -661,6 +661,7 @@ export function bakeHistoryBatch(events, options = {}) {
                     swingTheta,
                     moreBlood,
                     seed: ev.seed,
+                    dryRun: !allowTokenStamp,
                     rng
                 });
             }
@@ -778,6 +779,38 @@ export function bakeHistoryBatch(events, options = {}) {
     }
 }
 
+function _consumeTokenOverlayRng(token, opts) {
+    if (!opts?.rng) return;
+    const existing = token?.id ? _tokenOverlays.get(token.id) : null;
+    const w = existing?.w ?? token?.w ?? token?.bounds?.width ?? 100;
+    const h = existing?.h ?? token?.h ?? token?.bounds?.height ?? 100;
+    const ringRadius = existing?.ringRadius ?? opts.tokenRadius ?? (Math.min(w, h) * 0.44);
+    const visCtx = token ? _createTokenVisibilityContext(token, existing ?? { w, h }) : null;
+    const scratchGfx = new PIXI.Graphics();
+    const scratchPoolGfx = new PIXI.Graphics();
+    scratchGfx._poolGfx = scratchPoolGfx;
+    drawTokenOverlayMarksGfx(scratchGfx, {
+        cx: w / 2,
+        cy: h / 2,
+        tokenRadius: opts.tokenRadius ?? ringRadius,
+        angle: opts.angle ?? 0,
+        weapon: opts.weapon ?? "slashing",
+        weightCfg: opts.weightCfg,
+        palette: opts.palette,
+        swingParity: opts.swingParity ?? 1,
+        swingTheta: opts.swingTheta ?? 0.75,
+        moreBlood: Boolean(opts.moreBlood),
+        isVisiblePixel: visCtx?.isVisiblePixel ?? null,
+        visibleCx: visCtx?.visibleCx ?? (w / 2),
+        visibleCy: visCtx?.visibleCy ?? (h / 2),
+        hasTransparency: Boolean(visCtx?.hasTransparency),
+        priorWounds: existing?.woundCenters ? existing.woundCenters.slice() : [],
+        animateDrips: false
+    }, opts.rng);
+    scratchPoolGfx.destroy();
+    scratchGfx.destroy();
+}
+
 /**
  * Stamp wound/fleck or battle-scar marks onto a token's local overlay RenderTexture.
  * @param {Object} opts
@@ -785,10 +818,16 @@ export function bakeHistoryBatch(events, options = {}) {
 export function stampTokenOverlay(opts) {
     if (!canvas?.app?.renderer) return;
     const token = opts.token ?? (opts.tokenId ? canvas.tokens?.placeables?.find?.(t => t.id === opts.tokenId) : null);
-    if (!token || token.destroyed) return;
+    if (opts.dryRun || !token || token.destroyed) {
+        _consumeTokenOverlayRng(token, opts);
+        return;
+    }
 
     const entry = _ensureTokenOverlay(token, opts.tokenRadius);
-    if (!entry) return;
+    if (!entry) {
+        _consumeTokenOverlayRng(token, opts);
+        return;
+    }
 
     if (! (entry.stampedSeeds instanceof Set)) entry.stampedSeeds = new Set();
     if (! (entry.stampedKeys instanceof Set)) entry.stampedKeys = new Set();
@@ -797,6 +836,7 @@ export function stampTokenOverlay(opts) {
     const seed = opts.seed;
     const wtKey = opts.weightCfg?.key ?? opts.weight ?? "standard";
     if (seed !== undefined && seed !== null && entry.stampedSeeds.has(seed)) {
+        _consumeTokenOverlayRng(token, opts);
         return;
     }
 
@@ -1937,7 +1977,8 @@ function _drawSpecsToGfx(gfx, specs, rng = Math.random) {
     if (Array.isArray(specs.immediatePuddles)) {
         for (const pud of specs.immediatePuddles) {
             if (_stampCount >= MAX_STAMPS_PER_SCENE) break;
-            drawBluntCraterPuddleGfx(gfx, pud.x - _rtOrigin.x, pud.y - _rtOrigin.y, pud.r, pud.angle, pud.palette, rng);
+            const pudRng = pud.seed ? createSeededRng(pud.seed) : rng;
+            drawBluntCraterPuddleGfx(gfx, pud.x - _rtOrigin.x, pud.y - _rtOrigin.y, pud.r, pud.angle, pud.palette, pudRng);
             _stampCount++;
             drawn++;
         }
@@ -1946,6 +1987,7 @@ function _drawSpecsToGfx(gfx, specs, rng = Math.random) {
     if (Array.isArray(specs.immediateSmears)) {
         for (const sm of specs.immediateSmears) {
             if (_stampCount >= MAX_STAMPS_PER_SCENE) break;
+            const smRng = sm.seed ? createSeededRng(sm.seed) : rng;
             drawGroundSmearGfx(
                 gfx,
                 sm.x - _rtOrigin.x,
@@ -1957,7 +1999,7 @@ function _drawSpecsToGfx(gfx, specs, rng = Math.random) {
                 1.0,
                 sm.withBeads,
                 null,
-                rng
+                smRng
             );
             _stampCount++;
             drawn++;
