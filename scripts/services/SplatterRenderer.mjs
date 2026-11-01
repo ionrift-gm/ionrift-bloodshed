@@ -1668,9 +1668,11 @@ export function drawShoreRunoffGfx(gfx, runoff, progress = 0.25, offsetX = 0, of
     }
 
     // 2. Meandering shoreline bank rivulets trickling down the bank slope into the water
+    const creepFrac = runoff.creepFrac || 0.045;
     if (Array.isArray(runoff.rivulets)) {
-        const creepP = Math.min(1.0, clampedP / 0.16);
-        const swashWashP = Math.max(0, (clampedP - 0.16) / 0.84);
+        const rawCreep = Math.min(1.0, clampedP / creepFrac);
+        const creepP = 1 - Math.pow(1 - rawCreep, 1.35);
+        const swashWashP = Math.max(0, (clampedP - creepFrac) / Math.max(0.01, 1 - creepFrac));
         const swashAlpha = Math.pow(1 - swashWashP, 1.45) * 0.84;
 
         for (const riv of runoff.rivulets) {
@@ -1684,7 +1686,7 @@ export function drawShoreRunoffGfx(gfx, runoff, progress = 0.25, offsetX = 0, of
                 // If upper dry bank has already been baked to `_renderTexture`, only draw the lower swash portion here
                 if (runoff.dryBankBaked && !pt.inSwash) continue;
 
-                const segAlpha = pt.inSwash ? swashAlpha : 0.88;
+                const segAlpha = pt.inSwash ? swashAlpha : 0.96;
                 if (segAlpha <= 0.01) continue;
 
                 const px = pt.x - offsetX;
@@ -1716,8 +1718,8 @@ export function drawShoreRunoffGfx(gfx, runoff, progress = 0.25, offsetX = 0, of
     }
 
     // 3. Fed shoreline water plume once the rivulet reaches the water's edge
-    if (runoff.contactPlume && clampedP >= 0.08) {
-        const plumeP = Math.min(1.0, (clampedP - 0.08) / 0.92);
+    if (runoff.contactPlume && clampedP >= creepFrac) {
+        const plumeP = Math.min(1.0, (clampedP - creepFrac) / Math.max(0.01, 1 - creepFrac));
         drawWaterPlumeGfx(gfx, runoff.contactPlume, plumeP, offsetX, offsetY);
     }
 }

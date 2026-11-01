@@ -673,6 +673,7 @@ export function createWaterPlumeSpec(opts, rng = Math.random) {
         spinePts = null,
         palette = PALETTES.humanoid,
         waterQuery = null,
+        isContactPlume = false,
         delayMs = 0,
         durationMs: explicitDuration
     } = opts;
@@ -715,6 +716,8 @@ export function createWaterPlumeSpec(opts, rng = Math.random) {
             nodes.push({
                 x: pt.x,
                 y: pt.y,
+                originX: pt.x,
+                originY: pt.y,
                 r: Math.max(2.2, (pt.w || radius) * (1.42 + 0.38 * Math.sin(frac * Math.PI))),
                 streamRank: frac * 0.55,
                 mobility: 0.42 + frac * 0.58 + (rng() - 0.5) * 0.12,
@@ -729,6 +732,8 @@ export function createWaterPlumeSpec(opts, rng = Math.random) {
             nodes.push({
                 x: lastPt.x,
                 y: lastPt.y,
+                originX: lastPt.x,
+                originY: lastPt.y,
                 r: Math.max(1.8, (lastPt.w || radius) * 1.15),
                 streamRank: 0.55,
                 mobility: 0.95,
@@ -760,6 +765,8 @@ export function createWaterPlumeSpec(opts, rng = Math.random) {
             nodes.push({
                 x: lastPt.x + leadUx * stepDist + perpUx * latSpread,
                 y: lastPt.y + leadUy * stepDist + perpUy * latSpread,
+                originX: lastPt.x,
+                originY: lastPt.y,
                 r: Math.max(1.8, (lastPt.w || radius) * (1.28 - wf * 0.25)),
                 streamRank: 0.55 + wf * 0.30,
                 mobility: 0.78 + wf * 0.38,
@@ -779,6 +786,8 @@ export function createWaterPlumeSpec(opts, rng = Math.random) {
             nodes.push({
                 x: x + Math.cos(lobeA) * lobeD + wq.driftX * flowLead,
                 y: y + Math.sin(lobeA) * lobeD + wq.driftY * flowLead,
+                originX: x,
+                originY: y,
                 r: Math.max(2.6, radius * (1.35 - frac * 0.34 + rng() * 0.20)),
                 streamRank: frac * 0.80,
                 mobility: 0.32 + frac * 0.82,
@@ -806,6 +815,8 @@ export function createWaterPlumeSpec(opts, rng = Math.random) {
             nodes.push({
                 x: x + ux * (i * entryStep * 0.78) + px * lat,
                 y: y + uy * (i * entryStep * 0.78) + py * lat,
+                originX: x,
+                originY: y,
                 r: Math.max(1.8, radius * (1.36 - frac * 0.24)),
                 streamRank: frac * 0.78,
                 mobility: 0.30 + frac * 0.82,
@@ -820,6 +831,7 @@ export function createWaterPlumeSpec(opts, rng = Math.random) {
     return {
         animKind: "waterPlume",
         plumeKind: kind,
+        isContactPlume: Boolean(isContactPlume),
         zoneId: wq.zoneId ?? wq.zone?.id ?? null,
         archetype: wq.archetype ?? "river",
         x,
@@ -856,17 +868,26 @@ export function createWaterPlumeSpec(opts, rng = Math.random) {
  */
 export function evaluateWaterPlumeAtProgress(plume, progress) {
     const p = Math.max(0, Math.min(1, Number(progress) || 0));
+    const isContact = Boolean(plume.isContactPlume);
 
-    // Fast 0.4s visceral entry bloom, long readable streaking plateau, smooth wash-out tail
-    const bloomEnv = Math.min(1, p / 0.016);
+    // Direct water impacts start immediately visible at touchdown (no vanish-to-zero and regrow),
+    // while rivulet-fed contact plumes ramp in smoothly as the trickle enters the water
+    const bloomEnv = isContact
+        ? Math.min(1, (p + 0.002) / 0.022)
+        : (0.86 + 0.14 * Math.min(1, p / 0.008));
     const washRemain = p < 0.32
         ? 1.0
         : Math.pow(Math.max(0, 1 - (p - 0.32) / 0.68), 1.48);
     const alpha = bloomEnv * washRemain;
 
-    // Viscous, steady subsurface advection curve (avoids rapid initial lunge)
+    // Viscous, steady subsurface advection curve (never shrinks below 1.0x on direct impact)
     const driftProgress = Math.pow(p, 0.88);
-    const radiusScale = (0.72 + 0.28 * bloomEnv) * (1.0 + 1.55 * Math.pow(p, 0.78));
+    const radiusScale = isContact
+        ? (0.84 + 0.16 * bloomEnv) * (1.0 + 1.35 * Math.pow(p, 0.78))
+        : (1.0 + 1.55 * Math.pow(p, 0.78));
+    const spreadEnv = plume.plumeKind === "slice"
+        ? (0.55 + 0.45 * Math.min(1, Math.pow(p / 0.025, 0.70)))
+        : (0.35 + 0.65 * Math.min(1, Math.pow(p / 0.035, 0.65)));
 
     const perpX = -plume.driftY;
     const perpY = plume.driftX;
@@ -886,8 +907,13 @@ export function evaluateWaterPlumeAtProgress(plume, progress) {
             * Math.pow(p, 0.70);
         const offshorePull = (n.shorePull || 0) * Math.pow(p, 0.82) + waveSlosh * 0.32;
 
-        let nx = n.x + plume.driftX * travel + perpX * curl + plume.shoreNormalX * offshorePull;
-        let ny = n.y + plume.driftY * travel + perpY * curl + plume.shoreNormalY * offshorePull;
+        const ox = n.originX ?? n.x;
+        const oy = n.originY ?? n.y;
+        const baseX = ox + (n.x - ox) * spreadEnv;
+        const baseY = oy + (n.y - oy) * spreadEnv;
+
+        let nx = baseX + plume.driftX * travel + perpX * curl + plume.shoreNormalX * offshorePull;
+        let ny = baseY + plume.driftY * travel + perpY * curl + plume.shoreNormalY * offshorePull;
 
         // Keep water plume nodes on the water side of the shoreline
         if (typeof plume.shoreX === "number" && typeof plume.shoreY === "number") {
@@ -926,6 +952,7 @@ export function evaluateWaterPlumeAtProgress(plume, progress) {
         coreAlpha: 0.56 * alpha * Math.pow(Math.max(0, 1 - p * 0.58), 1.3),
         haloAlpha: 0.24 * alpha,
         points,
+        ringProgress,
         ringRadius,
         ringAlpha
     };
@@ -955,7 +982,7 @@ export function createShoreRunoffSpec(opts, rng = Math.random) {
         palette = PALETTES.humanoid,
         waterQuery,
         swashStain = null,
-        delayMs = 180,
+        delayMs = 0,
         durationMs: explicitDuration
     } = opts;
     const radius = Number(optRadius ?? optR ?? 2.8) || 2.8;
@@ -1016,14 +1043,20 @@ export function createShoreRunoffSpec(opts, rng = Math.random) {
         });
     }
 
+    const durationMs = explicitDuration
+        ?? Math.round(SHORE_RUNOFF_DURATION_MS * (0.90 + rng() * 0.25));
+    const creepFrac = 0.045;
+    const arrivalDelayMs = delayMs + Math.round(durationMs * creepFrac);
+
     const primaryEntry = rivulets[0];
     const contactPlume = createWaterPlumeSpec({
         kind: "droplet",
         x: primaryEntry.entryX + nx * 4.0,
         y: primaryEntry.entryY + ny * 4.0,
-        radius: Math.max(2.6, radius * 1.08),
+        radius: Math.max(1.8, radius * 0.72),
         angle: Math.atan2(ny * 0.38 + waterQuery.driftY * 0.62, nx * 0.38 + waterQuery.driftX * 0.62),
         palette,
+        isContactPlume: true,
         waterQuery: {
             ...waterQuery,
             inWater: true,
@@ -1034,14 +1067,11 @@ export function createShoreRunoffSpec(opts, rng = Math.random) {
     const seepageSpec = createShoreSeepageSpec({
         shoreX: primaryEntry.entryX - nx * 2.0,
         shoreY: primaryEntry.entryY - ny * 2.0,
-        radius: Math.max(3.0, radius * 1.05),
+        radius: Math.max(2.6, radius * 0.88),
         palette,
         waterQuery,
-        delayMs: delayMs + 600
+        delayMs: arrivalDelayMs
     }, rng);
-
-    const durationMs = explicitDuration
-        ?? Math.round(SHORE_RUNOFF_DURATION_MS * (0.90 + rng() * 0.25));
 
     return {
         animKind: "shoreRunoff",
@@ -1054,6 +1084,7 @@ export function createShoreRunoffSpec(opts, rng = Math.random) {
         contactPlume,
         seepageSpec,
         swashStain,
+        creepFrac,
         shoreNormalX: nx,
         shoreNormalY: ny,
         shoreNormal: { x: nx, y: ny },
@@ -1320,7 +1351,8 @@ export function evaluateShoreSeepageAtProgress(seepage, progress, elapsedMs) {
     const evaluatedWisps = [];
     const wisps = seepage.wisps || [];
     const spineSteps = 14;
-    const baseReach = seepage.reachPx || 38;
+    const reachRamp = isTokenLeak ? 1.0 : (0.28 + 0.72 * Math.pow(rampIn, 0.72));
+    const baseReach = (seepage.reachPx || 38) * reachRamp;
 
     for (let wIdx = 0; wIdx < wisps.length; wIdx++) {
         const w = wisps[wIdx];

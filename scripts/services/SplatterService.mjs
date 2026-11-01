@@ -156,7 +156,8 @@ function _enqueueWaterPlume(plume, now = _now()) {
 }
 
 function _enqueueShoreSeepage(seepage, now = _now()) {
-    if (!seepage || typeof seepage.shoreX !== "number" || typeof seepage.shoreY !== "number") return;
+    if (!seepage || seepage._enqueued || typeof seepage.shoreX !== "number" || typeof seepage.shoreY !== "number") return;
+    seepage._enqueued = true;
 
     if (seepage.isTokenLeak && seepage.tokenId) {
         for (let i = 0; i < _activeShoreSeepages.length; i++) {
@@ -169,29 +170,30 @@ function _enqueueShoreSeepage(seepage, now = _now()) {
                 ex.bankX = ex.x;
                 ex.bankY = ex.y;
                 ex.damageSeverity = seepage.damageSeverity ?? ex.damageSeverity ?? 0.45;
-                ex.radius = seepage.radius ?? ex.radius;
-                ex.reachPx = seepage.reachPx ?? ex.reachPx;
-                ex.wisps = seepage.wisps ?? ex.wisps;
+                ex.targetRadius = seepage.radius ?? ex.radius;
+                ex.targetReachPx = seepage.reachPx ?? ex.reachPx;
                 ex.driftX = seepage.driftX ?? ex.driftX;
                 ex.driftY = seepage.driftY ?? ex.driftY;
+                ex.fadingOut = false;
                 ex.fadeMultiplier = 1.0;
-                ex.startTime = now;
                 return;
             }
         }
     } else {
-        // Merge with any existing shoreline seepage connection within 42px so nearby shoreline hits
-        // group and amalgamate into a shared pool rather than stacking parallel lines
+        // Merge with any existing shoreline seepage connection within 28px without shifting its
+        // anchor coordinates or resetting startTime/elapsedMs (prevents positional rejostling and vanish-regrow)
+        const delayMs = Math.max(0, seepage.delayMs || 0);
+        const incomingStart = now + delayMs;
         for (let i = 0; i < _activeShoreSeepages.length; i++) {
             const ex = _activeShoreSeepages[i];
             if (ex.isTokenLeak) continue;
-            if (Math.hypot(ex.shoreX - seepage.shoreX, ex.shoreY - seepage.shoreY) <= 42) {
-                ex.shoreX = ex.shoreX * 0.65 + seepage.shoreX * 0.35;
-                ex.shoreY = ex.shoreY * 0.65 + seepage.shoreY * 0.35;
-                ex.bankX = ex.shoreX - (ex.shoreNormalX ?? 1) * 2.0;
-                ex.bankY = ex.shoreY - (ex.shoreNormalY ?? 0) * 2.0;
-                ex.radius = Math.min(12.0, Math.max(ex.radius || 3.5, (seepage.radius || 3.5) + 0.85));
-                ex.startTime = now;
+            if (Math.hypot(ex.shoreX - seepage.shoreX, ex.shoreY - seepage.shoreY) <= 28) {
+                const baseR = ex.targetRadius ?? ex.radius ?? 3.5;
+                ex.targetRadius = Math.min(10.5, Math.max(baseR, (seepage.radius || 3.5) + 0.45));
+                if (incomingStart < ex.startTime && (ex.currentProgress ?? 0) <= 0) {
+                    ex.startTime = incomingStart;
+                    ex.frame = Math.max(ex.frame ?? 0, -Math.round(delayMs / 16.67));
+                }
                 return;
             }
         }
@@ -204,6 +206,8 @@ function _enqueueShoreSeepage(seepage, now = _now()) {
     const durationMs = Math.max(5000, seepage.durationMs || SHORE_SEEPAGE_DURATION_MS);
     _activeShoreSeepages.push({
         ...seepage,
+        targetRadius: seepage.radius,
+        targetReachPx: seepage.reachPx,
         startTime: now + delayMs,
         durationMs,
         frame: -Math.round(delayMs / 16.67),
@@ -1469,7 +1473,7 @@ function _tick() {
     }
 
     if (landedParticles.length > 0 || finishedSlices.length > 0) {
-        _stampDecalBatch(landedParticles, finishedSlices);
+        _stampDecalBatch(landedParticles, finishedSlices, now);
     }
 
     if (_activeTokenDrips.length > 0) {
@@ -1580,6 +1584,12 @@ function _stepWaterAndShoreEffects(now, dtScale = 1.0, elapsedMs = 0) {
             }
         }
         syncWaterEffectFlow(sp);
+        if (typeof sp.targetRadius === "number" && typeof sp.radius === "number") {
+            sp.radius += (sp.targetRadius - sp.radius) * Math.min(1, 0.045 * dtScale);
+        }
+        if (typeof sp.targetReachPx === "number" && typeof sp.reachPx === "number") {
+            sp.reachPx += (sp.targetReachPx - sp.reachPx) * Math.min(1, 0.045 * dtScale);
+        }
         sp.frame = (sp.frame ?? 0) + dtScale;
         const timeProgress = (now - sp.startTime) / sp.durationMs;
         const frameProgress = sp.frame / (sp.maxFrames || 14400);
@@ -1630,13 +1640,13 @@ function _renderWaterLayer() {
 
     for (const ro of _activeShoreRunoffs) {
         const prog = ro.currentProgress ?? 0;
-        if (prog <= 0 || prog >= 1) continue;
+        if (prog < 0 || prog >= 1) continue;
         drawShoreRunoffGfx(_waterLayer, ro, prog, 0, 0);
     }
 
     for (const pl of _activeWaterPlumes) {
         const prog = pl.currentProgress ?? 0;
-        if (prog <= 0 || prog >= 1) continue;
+        if (prog < 0 || prog >= 1) continue;
         drawWaterPlumeGfx(_waterLayer, pl, prog, 0, 0);
     }
 }
@@ -1895,10 +1905,9 @@ function _renderFlightLayer() {
     }
 }
 
-function _stampDecalBatch(particles, slices = []) {
+function _stampDecalBatch(particles, slices = [], now = _now()) {
     if (!_renderTexture || !canvas?.app?.renderer) return;
 
-    const now = _now();
     const dryParticles = [];
 
     for (const p of particles) {
@@ -1924,25 +1933,42 @@ function _stampDecalBatch(particles, slices = []) {
             const tx = p.touchdownX ?? p.x;
             const ty = p.touchdownY ?? p.y;
             const moveAngle = p.moveAngle ?? Math.atan2(p.vy, p.vx);
-            const runSpec = createShoreRunoffSpec({
-                x: tx,
-                y: ty,
-                r: p.size,
-                angle: moveAngle,
-                waterQuery: p.waterQuery,
-                palette: p.palette,
-                color: p.color ?? p.tint,
-                swashStain: {
-                    kind: "smear",
+            const onWaterLip = (p.waterQuery.signedDist ?? 0) >= -6.5;
+            if (onWaterLip) {
+                const runSpec = createShoreRunoffSpec({
                     x: tx,
                     y: ty,
                     r: p.size,
-                    smearDist: p.fullSmear || 0,
-                    angle: moveAngle
-                }
-            });
-            if (runSpec) _enqueueShoreRunoff(runSpec, now);
-            continue;
+                    angle: moveAngle,
+                    waterQuery: p.waterQuery,
+                    palette: p.palette,
+                    color: p.color ?? p.tint,
+                    delayMs: 0,
+                    swashStain: {
+                        kind: "smear",
+                        x: tx,
+                        y: ty,
+                        r: p.size,
+                        smearDist: p.fullSmear || 0,
+                        angle: moveAngle
+                    }
+                });
+                if (runSpec) _enqueueShoreRunoff(runSpec, now);
+                continue;
+            }
+            if (p.size >= 1.25 && _activeShoreRunoffs.length < MAX_ACTIVE_SHORE_RUNOFFS) {
+                const runSpec = createShoreRunoffSpec({
+                    x: tx,
+                    y: ty,
+                    r: p.size,
+                    angle: moveAngle,
+                    waterQuery: p.waterQuery,
+                    palette: p.palette,
+                    color: p.color ?? p.tint,
+                    delayMs: 0
+                });
+                if (runSpec) _enqueueShoreRunoff(runSpec, now);
+            }
         }
 
         if (!p.isShrapnel && p.landedInRunoff && p.waterQuery && p.size >= 1.25 && _activeShoreRunoffs.length < MAX_ACTIVE_SHORE_RUNOFFS) {
