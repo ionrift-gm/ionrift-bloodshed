@@ -13,9 +13,11 @@ export const SETTINGS = {
     SCREEN_SHAKE_ENABLED: "screenShake",
     AOE_SHAKE_ENABLED: "aoeShake",
     DAMAGE_VIGNETTE_ENABLED: "damageVignette",
+    NEAR_DEATH_SENSORY_ENABLED: "nearDeathSensory",
     SCREEN_SHAKE_RECIPIENT: "screenShakeRecipient",
     SCREEN_SHAKE_CLIENT: "screenShakeClient",
-    DAMAGE_VIGNETTE_CLIENT: "damageVignetteClient"
+    DAMAGE_VIGNETTE_CLIENT: "damageVignetteClient",
+    NEAR_DEATH_SENSORY_CLIENT: "nearDeathSensoryClient"
 };
 
 export const SHAKE_RECIPIENT = {

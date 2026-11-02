@@ -32,7 +32,9 @@ import {
     shouldTokenSplatter,
     syncSplatterLayerElevation,
     syncDetachedTokenOverlay,
-    syncTokenWaterLeak
+    syncTokenWaterLeak,
+    resolveTokenRotationDeg,
+    syncTokenOverlayRotation
 } from "../services/SplatterService.mjs";
 import {
     getActorWounds,
@@ -57,6 +59,12 @@ import {
     queueStrikeScreenImpact,
     clearPendingScreenImpacts
 } from "../services/ScreenImpactService.mjs";
+import {
+    isNearDeathSensoryEnabled,
+    evaluateActorSensoryTransition,
+    evaluateCombatTurnSensoryPulse,
+    resetAllSensoryState
+} from "../services/NearDeathSensoryService.mjs";
 import { getSetting } from "../settings.mjs";
 import { createSeededRng } from "../utils/prng.mjs";
 
@@ -182,7 +190,7 @@ function _isTokenShakeEnabled() {
 }
 
 function _isAnyImpactEnabled() {
-    return _isEnabled() || _isTokenShakeEnabled() || isScreenImpactEnabled();
+    return _isEnabled() || _isTokenShakeEnabled() || isScreenImpactEnabled() || isNearDeathSensoryEnabled();
 }
 
 function _scaleMode() {
@@ -247,6 +255,7 @@ export class SplatterController {
             _clearAllTokensDeathDesaturation();
             clearAllTokenShakes();
             clearPendingScreenImpacts();
+            resetAllSensoryState();
             resetActorWoundServiceState();
             destroySplatter();
         },
@@ -309,9 +318,14 @@ export class SplatterController {
             if (!_isAnyImpactEnabled()) return;
             const amount = typeof damageApplied === "number" ? damageApplied : Number(damageApplied?.total ?? 1);
             if (amount < 0) {
+                const targetToken = _findTokenForActor(actor);
+                const maxHp = _readActorMaxHp(actor);
+                const newHp = _readActorHp(actor);
+                if (typeof newHp === "number") {
+                    evaluateActorSensoryTransition(actor, targetToken, newHp + amount, newHp, maxHp);
+                }
                 if (_isEnabled()) {
-                    const targetToken = _findTokenForActor(actor);
-                    mopUpActorWoundsForHealing(actor, targetToken, Math.abs(amount), _readActorMaxHp(actor), {
+                    mopUpActorWoundsForHealing(actor, targetToken, Math.abs(amount), maxHp, {
                         enableTokenMarks: _isTokenMarksEnabled(),
                         moreBlood: _isMoreBloodEnabled()
                     });
@@ -322,8 +336,14 @@ export class SplatterController {
             if (amount <= 0) return;
 
             const targetToken = _findTokenForActor(actor);
-            if (!targetToken) return;
-            if (!shouldTokenSplatter(targetToken) && !_isTokenShakeEnabled() && !isScreenImpactEnabled()) return;
+            if (!targetToken) {
+                const currentHp = _readActorHp(actor);
+                if (typeof currentHp === "number") {
+                    evaluateActorSensoryTransition(actor, null, currentHp + amount, currentHp, _readActorMaxHp(actor));
+                }
+                return;
+            }
+            if (!shouldTokenSplatter(targetToken) && !_isTokenShakeEnabled() && !isScreenImpactEnabled() && !isNearDeathSensoryEnabled()) return;
 
             const key = _actorKey(actor, targetToken);
             const currentHp = _readActorHp(actor);
@@ -339,15 +359,22 @@ export class SplatterController {
         },
 
         "dnd5e.healActor"(actor, healingApplied) {
-            if (!_isEnabled() || !actor) return;
+            if ((!_isEnabled() && !isNearDeathSensoryEnabled()) || !actor) return;
             const amount = typeof healingApplied === "number" ? healingApplied : Number(healingApplied?.total ?? 1);
             if (amount <= 0) return;
             const targetToken = _findTokenForActor(actor);
-            mopUpActorWoundsForHealing(actor, targetToken, amount, _readActorMaxHp(actor), {
-                enableTokenMarks: _isTokenMarksEnabled(),
-                moreBlood: _isMoreBloodEnabled()
-            });
-            if (targetToken) syncTokenWaterLeak(targetToken);
+            const maxHp = _readActorMaxHp(actor);
+            const newHp = _readActorHp(actor);
+            if (typeof newHp === "number") {
+                evaluateActorSensoryTransition(actor, targetToken, Math.max(0, newHp - amount), newHp, maxHp);
+            }
+            if (_isEnabled()) {
+                mopUpActorWoundsForHealing(actor, targetToken, amount, maxHp, {
+                    enableTokenMarks: _isTokenMarksEnabled(),
+                    moreBlood: _isMoreBloodEnabled()
+                });
+                if (targetToken) syncTokenWaterLeak(targetToken);
+            }
         },
 
         preUpdateActor(actor, changes, options) {
@@ -408,9 +435,11 @@ export class SplatterController {
             }
 
             if (typeof prevHp !== "number" || typeof newHp !== "number") return;
+            const maxHp = _readActorMaxHp(actor);
             if (newHp > prevHp) {
+                evaluateActorSensoryTransition(actor, targetToken, prevHp, newHp, maxHp);
                 if (_isEnabled()) {
-                    mopUpActorWoundsForHealing(actor, targetToken, newHp - prevHp, _readActorMaxHp(actor), {
+                    mopUpActorWoundsForHealing(actor, targetToken, newHp - prevHp, maxHp, {
                         enableTokenMarks: _isTokenMarksEnabled(),
                         moreBlood: _isMoreBloodEnabled()
                     });
@@ -424,8 +453,11 @@ export class SplatterController {
                 _scheduleDefeatedNpcOverlayAssurance(actor, targetToken, options);
             }
 
-            if (!targetToken) return;
-            if (!shouldTokenSplatter(targetToken) && !_isTokenShakeEnabled() && !isScreenImpactEnabled()) return;
+            if (!targetToken) {
+                evaluateActorSensoryTransition(actor, null, prevHp, newHp, maxHp);
+                return;
+            }
+            if (!shouldTokenSplatter(targetToken) && !_isTokenShakeEnabled() && !isScreenImpactEnabled() && !isNearDeathSensoryEnabled()) return;
 
             const amount = prevHp - newHp;
             const explicitHitId = _extractHitId(options);
@@ -463,6 +495,13 @@ export class SplatterController {
             _knownTokenPos.set(tokenDoc.id, nextSnap);
 
             const tokenObj = tokenDoc.object ?? canvas?.tokens?.get?.(tokenDoc.id) ?? canvas?.tokens?.placeables?.find?.(t => t.id === tokenDoc.id) ?? tokenDoc;
+            if (_isEnabled() && (changes?.rotation !== undefined || changes?.lockRotation !== undefined)) {
+                const nextLocked = changes?.lockRotation ?? tokenDoc?.lockRotation;
+                const nextRot = nextLocked
+                    ? 0
+                    : (typeof changes?.rotation === "number" ? changes.rotation : undefined);
+                syncTokenOverlayRotation(tokenObj, nextRot);
+            }
             if (_isEnabled() && (changes?.x !== undefined || changes?.y !== undefined)) {
                 syncTokenWaterLeak(tokenObj);
             }
@@ -636,6 +675,11 @@ export class SplatterController {
                     moreBlood: _isMoreBloodEnabled()
                 });
             }
+        },
+
+        updateCombat(combat) {
+            if (!combat) return;
+            evaluateCombatTurnSensoryPulse(combat);
         },
 
         renderTokenConfig(app, html) {
@@ -1470,6 +1514,13 @@ async function _executeTokenStrike({
         });
     }
 
+    if (isNearDeathSensoryEnabled()) {
+        const prevHp = (typeof newHp === "number" && typeof damageAmount === "number")
+            ? newHp + damageAmount
+            : null;
+        evaluateActorSensoryTransition(actor, targetToken, prevHp, newHp, maxHp);
+    }
+
     if (!_isEnabled() || !shouldTokenSplatter(targetToken)) return;
 
     const { w: tokenW, h: tokenH } = _getTokenDimensions(targetToken);
@@ -1526,8 +1577,9 @@ async function _executeTokenStrike({
         });
     }
 
+    const tokenRotRad = (resolveTokenRotationDeg(targetToken) * Math.PI) / 180;
     recordActorWound(actor, targetToken, {
-        a: eventRecord.a,
+        a: Number((eventRecord.a - tokenRotRad).toFixed(3)),
         w: weapon,
         wt: weightKey,
         bio: bioKey,

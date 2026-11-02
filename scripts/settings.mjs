@@ -11,6 +11,12 @@ import {
     previewAoeShake,
     previewDamageVignette
 } from "./services/ScreenImpactService.mjs";
+import {
+    previewNearDeathSensory,
+    previewTurnPulseSensory,
+    previewKnockoutSensory,
+    clearSensoryState
+} from "./services/NearDeathSensoryService.mjs";
 import { SplatterController } from "./controllers/SplatterController.mjs";
 
 const BaseMenuApp = globalThis.foundry?.applications?.api?.ApplicationV2
@@ -64,6 +70,7 @@ export const BLOODSHED_SETTINGS_GROUPS = [
             SETTINGS.SCREEN_SHAKE_ENABLED,
             SETTINGS.AOE_SHAKE_ENABLED,
             SETTINGS.DAMAGE_VIGNETTE_ENABLED,
+            SETTINGS.NEAR_DEATH_SENSORY_ENABLED,
             SETTINGS.SCREEN_SHAKE_RECIPIENT
         ]
     },
@@ -72,7 +79,8 @@ export const BLOODSHED_SETTINGS_GROUPS = [
         icon: "fas fa-sliders",
         keys: [
             SETTINGS.SCREEN_SHAKE_CLIENT,
-            SETTINGS.DAMAGE_VIGNETTE_CLIENT
+            SETTINGS.DAMAGE_VIGNETTE_CLIENT,
+            SETTINGS.NEAR_DEATH_SENSORY_CLIENT
         ]
     },
     {
@@ -258,6 +266,17 @@ export function registerSettings() {
         default: true
     });
 
+    game.settings.register(MODULE_ID, SETTINGS.NEAR_DEATH_SENSORY_ENABLED, {
+        name: "Near-Death Sensory State",
+        hint: "Trigger a brief peripheral tunnel blur, camera sway, and muffled heartbeat when dropping into critical health (25% HP or below), then settle into a calm edge frame that re-pulses briefly on the combatant's turn.",
+        scope: "world",
+        config: true,
+        restricted: true,
+        type: Boolean,
+        default: true,
+        onChange: val => { if (!val) clearSensoryState(); }
+    });
+
     game.settings.register(MODULE_ID, SETTINGS.SCREEN_SHAKE_RECIPIENT, {
         name: "Camera Impact Recipients",
         hint: "Choose which connected users feel single-target camera shake and crimson vignette flashes.",
@@ -292,6 +311,16 @@ export function registerSettings() {
         default: true
     });
 
+    game.settings.register(MODULE_ID, SETTINGS.NEAR_DEATH_SENSORY_CLIENT, {
+        name: "Personal Near-Death Sensory Effects",
+        hint: "Allow peripheral blur, slow camera sway, and heartbeat audio when your character is in critical health.",
+        scope: "client",
+        config: true,
+        type: Boolean,
+        default: true,
+        onChange: val => { if (!val) clearSensoryState(); }
+    });
+
     // ── 5. Scene Maintenance ─────────────────────────────────
     if (typeof game.settings?.registerMenu === "function") {
         game.settings.registerMenu(MODULE_ID, "clearSplatterMenu", {
@@ -323,7 +352,8 @@ export function bindSettingsLivePreview(controllers) {
 
         // Ensure Clear Splatter Decals sits after the last setting row even in Foundry v13
         const clearBtn = form.querySelector(`button[data-key="${MODULE_ID}.clearSplatterMenu"]`);
-        const lastInput = form.querySelector(`[name="${MODULE_ID}.${SETTINGS.DAMAGE_VIGNETTE_CLIENT}"]`)
+        const lastInput = form.querySelector(`[name="${MODULE_ID}.${SETTINGS.NEAR_DEATH_SENSORY_CLIENT}"]`)
+            ?? form.querySelector(`[name="${MODULE_ID}.${SETTINGS.DAMAGE_VIGNETTE_CLIENT}"]`)
             ?? form.querySelector(`[name="${MODULE_ID}.${SETTINGS.DEATH_DESATURATION_ENABLED}"]`);
         const clearRow = clearBtn?.closest?.(".form-group");
         const lastRow = lastInput?.closest?.(".form-group");
@@ -448,6 +478,39 @@ export function injectShakePreviewButtons(form, root = null) {
             onClick: () => {
                 previewDamageVignette({
                     scaleMode: getSetting(SETTINGS.SPLATTER_INTENSITY)
+                });
+            }
+        },
+        {
+            key: SETTINGS.NEAR_DEATH_SENSORY_ENABLED,
+            previewId: "nearDeathSensory",
+            label: "Preview",
+            title: "Preview near-death shock wave (peripheral blur, sway, heartbeat, then calm acclimation)",
+            onClick: () => {
+                previewNearDeathSensory({
+                    appElement: windowEl
+                });
+            }
+        },
+        {
+            key: SETTINGS.NEAR_DEATH_SENSORY_ENABLED,
+            previewId: "nearDeathTurnPulse",
+            label: "Turn Pulse",
+            title: "Preview the brief 2-beat reminder pulse that triggers when your combat turn begins at critical health",
+            onClick: () => {
+                previewTurnPulseSensory({
+                    appElement: windowEl
+                });
+            }
+        },
+        {
+            key: SETTINGS.NEAR_DEATH_SENSORY_ENABLED,
+            previewId: "nearDeathKnockout",
+            label: "Knockout",
+            title: "Preview 0 HP unconscious blackout tunnel shock before settling",
+            onClick: () => {
+                previewKnockoutSensory({
+                    appElement: windowEl
                 });
             }
         }

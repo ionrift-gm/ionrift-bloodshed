@@ -44,6 +44,7 @@ import {
 } from "../models/SplatterParticle.mjs";
 import {
     ensureGraphicsCompat,
+    resolveDriedBloodTones,
     drawGroundSmearGfx,
     drawBluntCraterPuddleGfx,
     drawShrapnelShardGfx,
@@ -53,7 +54,9 @@ import {
     drawWaterPlumeGfx,
     drawShoreRunoffGfx,
     drawUpperBankDryRunoffGfx,
-    drawShoreSeepageGfx
+    drawShoreSeepageGfx,
+    drawShoreSeepageLinksGfx,
+    evaluateShoreSeepageLinks
 } from "./SplatterRenderer.mjs";
 import { createSeededRng } from "../utils/prng.mjs";
 
@@ -127,6 +130,12 @@ const _activeShoreRunoffs = [];
 /** @type {Array<Object>} Persistent shoreline blood seepage connections dispersing into water */
 const _activeShoreSeepages = [];
 
+/** @type {Map<string, Object>} tokenId -> active in-water soak state for shedding dried battle stains */
+const _activeWaterWashoffs = new Map();
+
+/** Real-world soak time (ms) a token must spend in water before dried battle stains fully shed */
+export const WATER_WASH_SOAK_MS = 4500;
+
 /** @type {Map<string, {rt: PIXI.RenderTexture, poolRt: PIXI.RenderTexture, sprite: PIXI.Sprite, poolSprite: PIXI.Sprite, dripGfx: PIXI.Graphics, mask: PIXI.Graphics, w: number, h: number}>} tokenId -> token overlay */
 const _tokenOverlays = new Map();
 
@@ -137,6 +146,88 @@ let _stampCount = 0;
 let _lastSwingParity = 1;
 
 let _tickerBound = false;
+let _refreshTokenBound = false;
+
+function _ensureRefreshTokenObserver() {
+    if (_refreshTokenBound || typeof Hooks?.on !== "function") return;
+    _refreshTokenBound = true;
+    Hooks.on("refreshToken", (token) => {
+        if (!token?.id || !_tokenOverlays.has(token.id)) return;
+        const liveMeshAngle = typeof token.mesh?.angle === "number" && Number.isFinite(token.mesh.angle)
+            ? token.mesh.angle
+            : null;
+        syncTokenOverlayRotation(token, liveMeshAngle);
+    });
+}
+
+/**
+ * Resolve the visual rotation angle (in degrees) of a Token placeable or TokenDocument.
+ * Respects `lockRotation` (`0°`) and live `token.mesh.angle` during animations.
+ * @param {Token|TokenDocument|null} token
+ * @param {number|null} [explicitAngleDeg=null]
+ * @returns {number}
+ */
+export function resolveTokenRotationDeg(token, explicitAngleDeg = null) {
+    if (!token) return typeof explicitAngleDeg === "number" && Number.isFinite(explicitAngleDeg) ? explicitAngleDeg : 0;
+    const doc = token.document ?? token;
+    if (doc?.lockRotation) return 0;
+    if (typeof explicitAngleDeg === "number" && Number.isFinite(explicitAngleDeg)) {
+        return explicitAngleDeg;
+    }
+    if (typeof doc?.rotation === "number" && Number.isFinite(doc.rotation) && doc.rotation !== 0) {
+        return doc.rotation;
+    }
+    if (typeof token.mesh?.angle === "number" && Number.isFinite(token.mesh.angle) && token.mesh.angle !== 0) {
+        return token.mesh.angle;
+    }
+    if (typeof token.mesh?.rotation === "number" && Number.isFinite(token.mesh.rotation) && token.mesh.rotation !== 0) {
+        return (token.mesh.rotation * 180) / Math.PI;
+    }
+    return Number(doc?.rotation) || 0;
+}
+
+/**
+ * Synchronize a token's attached blood/wound overlay (`sprite`, `dripGfx`, and `mask`)
+ * with the token's visual rotation around its center `(w / 2, h / 2)`.
+ * @param {Token|TokenDocument|string} tokenOrId
+ * @param {number|null} [explicitAngleDeg=null]
+ */
+export function syncTokenOverlayRotation(tokenOrId, explicitAngleDeg = null) {
+    const token = typeof tokenOrId === "string"
+        ? (canvas?.tokens?.get?.(tokenOrId) ?? canvas?.tokens?.placeables?.find?.(t => t.id === tokenOrId) ?? null)
+        : (tokenOrId?.object ?? tokenOrId);
+    const tokenId = token?.id ?? token?.document?.id ?? (typeof tokenOrId === "string" ? tokenOrId : null);
+    if (!tokenId) return;
+    const entry = _tokenOverlays.get(tokenId);
+    if (!entry || entry.sprite?.destroyed) return;
+
+    const cx = entry.w / 2;
+    const cy = entry.h / 2;
+    const angleDeg = resolveTokenRotationDeg(token, explicitAngleDeg);
+    const angleRad = (angleDeg * Math.PI) / 180;
+
+    for (const obj of [entry.mask, entry.sprite, entry.dripGfx]) {
+        if (!obj || obj.destroyed) continue;
+        if (typeof obj.pivot?.set === "function") {
+            obj.pivot.set(cx, cy);
+        } else if (obj.pivot) {
+            obj.pivot.x = cx;
+            obj.pivot.y = cy;
+        } else {
+            obj.pivot = { x: cx, y: cy, set(x, y) { this.x = x; this.y = y; } };
+        }
+        if (typeof obj.position?.set === "function") {
+            obj.position.set(cx, cy);
+        } else if (obj.position) {
+            obj.position.x = cx;
+            obj.position.y = cy;
+        } else {
+            obj.position = { x: cx, y: cy, set(x, y) { this.x = x; this.y = y; } };
+        }
+        obj.angle = angleDeg;
+        obj.rotation = angleRad;
+    }
+}
 
 function _enqueueWaterPlume(plume, now = _now()) {
     if (!plume) return;
@@ -151,7 +242,7 @@ function _enqueueWaterPlume(plume, now = _now()) {
         durationMs,
         frame: -Math.round(delayMs / 16.67),
         maxFrames: Math.max(24, Math.round(durationMs / 16.67)),
-        currentProgress: 0
+        currentProgress: delayMs > 0 ? -(delayMs / durationMs) : 0
     });
 }
 
@@ -160,39 +251,70 @@ function _enqueueShoreSeepage(seepage, now = _now()) {
     seepage._enqueued = true;
 
     if (seepage.isTokenLeak && seepage.tokenId) {
-        for (let i = 0; i < _activeShoreSeepages.length; i++) {
+        const newX = seepage.x ?? seepage.shoreX;
+        const newY = seepage.y ?? seepage.shoreY;
+        for (let i = _activeShoreSeepages.length - 1; i >= 0; i--) {
             const ex = _activeShoreSeepages[i];
-            if (ex.isTokenLeak && ex.tokenId === seepage.tokenId) {
-                ex.x = seepage.x ?? seepage.shoreX;
-                ex.y = seepage.y ?? seepage.shoreY;
-                ex.shoreX = ex.x;
-                ex.shoreY = ex.y;
-                ex.bankX = ex.x;
-                ex.bankY = ex.y;
-                ex.damageSeverity = seepage.damageSeverity ?? ex.damageSeverity ?? 0.45;
-                ex.targetRadius = seepage.radius ?? ex.radius;
-                ex.targetReachPx = seepage.reachPx ?? ex.reachPx;
-                ex.driftX = seepage.driftX ?? ex.driftX;
-                ex.driftY = seepage.driftY ?? ex.driftY;
-                ex.fadingOut = false;
-                ex.fadeMultiplier = 1.0;
-                return;
+            if (ex.isTokenLeak && ex.tokenId === seepage.tokenId && !ex.detached) {
+                const moveDist = Math.hypot(newX - (ex.x ?? ex.shoreX), newY - (ex.y ?? ex.shoreY));
+                if (moveDist <= 8) {
+                    ex.damageSeverity = seepage.damageSeverity ?? ex.damageSeverity ?? 0.45;
+                    ex.targetRadius = seepage.radius ?? ex.radius;
+                    ex.targetReachPx = seepage.reachPx ?? ex.reachPx;
+                    ex.driftX = seepage.driftX ?? ex.driftX;
+                    ex.driftY = seepage.driftY ?? ex.driftY;
+                    ex.fadingOut = false;
+                    ex.fadeMultiplier = 1.0;
+                    return;
+                }
+                // If the token walked through the square before the stationary leak even finished its delay/initial ramp,
+                // cancel it outright so a pool never pops into existence in a square the player already left
+                if ((ex.frame ?? 0) < 0 || (typeof ex.elapsedMs === "number" && ex.elapsedMs < 550)) {
+                    _activeShoreSeepages.splice(i, 1);
+                    continue;
+                }
+                // Token moved to a new water position after standing long enough to form a pool: detach the old pool
+                // so it stays behind at its original water coordinates and washes away with the current
+                ex.detached = true;
+                ex.fadingOut = true;
             }
         }
     } else {
-        // Merge with any existing shoreline seepage connection within 28px without shifting its
-        // anchor coordinates or resetting startTime/elapsedMs (prevents positional rejostling and vanish-regrow)
+        // Merge with any existing shoreline seepage connection within 36px without shifting its
+        // primary anchor coordinates or resetting startTime/elapsedMs, while grafting the incoming
+        // trickle's shoreline lobe and tendrils so nearby hits link into a wider multi-rooted wash
         const delayMs = Math.max(0, seepage.delayMs || 0);
         const incomingStart = now + delayMs;
         for (let i = 0; i < _activeShoreSeepages.length; i++) {
             const ex = _activeShoreSeepages[i];
             if (ex.isTokenLeak) continue;
-            if (Math.hypot(ex.shoreX - seepage.shoreX, ex.shoreY - seepage.shoreY) <= 28) {
+            const sepDist = Math.hypot(ex.shoreX - seepage.shoreX, ex.shoreY - seepage.shoreY);
+            if (sepDist <= 36) {
                 const baseR = ex.targetRadius ?? ex.radius ?? 3.5;
-                ex.targetRadius = Math.min(10.5, Math.max(baseR, (seepage.radius || 3.5) + 0.45));
+                ex.targetRadius = Math.min(10.5, Math.max(baseR, (seepage.radius || 3.2) + 0.45));
+                ex.targetReachPx = Math.min(95, Math.max(ex.targetReachPx ?? ex.reachPx ?? 32, (seepage.reachPx || 32) * 1.06));
                 if (incomingStart < ex.startTime && (ex.currentProgress ?? 0) <= 0) {
                     ex.startTime = incomingStart;
                     ex.frame = Math.max(ex.frame ?? 0, -Math.round(delayMs / 16.67));
+                }
+                const birthOffsetMs = Math.max(0, incomingStart - ex.startTime);
+                if (sepDist >= 3.0 && Array.isArray(ex.meniscusLobes) && ex.meniscusLobes.length < 9 && Array.isArray(seepage.meniscusLobes) && seepage.meniscusLobes.length > 0) {
+                    const srcLobe = seepage.meniscusLobes[0];
+                    ex.meniscusLobes.push({
+                        ...srcLobe,
+                        originX: seepage.shoreX,
+                        originY: seepage.shoreY,
+                        birthOffsetMs
+                    });
+                }
+                if (sepDist >= 3.0 && Array.isArray(ex.wisps) && ex.wisps.length < 8 && Array.isArray(seepage.wisps) && seepage.wisps.length > 0) {
+                    const srcWisp = seepage.wisps[0];
+                    ex.wisps.push({
+                        ...srcWisp,
+                        originBankX: seepage.bankX ?? seepage.shoreX,
+                        originBankY: seepage.bankY ?? seepage.shoreY,
+                        birthOffsetMs
+                    });
                 }
                 return;
             }
@@ -307,7 +429,10 @@ export function syncDetachedTokenOverlay(token) {
         && existing.sprite.parent === token
         && (!Array.isArray(token.children) || token.children.includes(existing.sprite))
     );
-    if (isAttached) return;
+    if (isAttached) {
+        syncTokenOverlayRotation(token);
+        return;
+    }
 
     const savedSpecs = Array.isArray(existing.stampedSpecs) ? existing.stampedSpecs.slice() : [];
     clearTokenOverlay(token.id);
@@ -317,6 +442,7 @@ export function syncDetachedTokenOverlay(token) {
             token,
             tokenId: token.id,
             animateDrips: false,
+            _isRestamp: true,
             rng: createSeededRng(s.seed)
         });
     }
@@ -790,6 +916,10 @@ function _consumeTokenOverlayRng(token, opts) {
     const h = existing?.h ?? token?.h ?? token?.bounds?.height ?? 100;
     const ringRadius = existing?.ringRadius ?? opts.tokenRadius ?? (Math.min(w, h) * 0.44);
     const visCtx = token ? _createTokenVisibilityContext(token, existing ?? { w, h }) : null;
+    const tokenRotRad = (resolveTokenRotationDeg(token) * Math.PI) / 180;
+    const localAngle = (opts._isRestamp || opts._isHealMopUp)
+        ? (opts.angle ?? 0)
+        : ((opts.angle ?? 0) - tokenRotRad);
     const scratchGfx = new PIXI.Graphics();
     const scratchPoolGfx = new PIXI.Graphics();
     scratchGfx._poolGfx = scratchPoolGfx;
@@ -797,7 +927,7 @@ function _consumeTokenOverlayRng(token, opts) {
         cx: w / 2,
         cy: h / 2,
         tokenRadius: opts.tokenRadius ?? ringRadius,
-        angle: opts.angle ?? 0,
+        angle: localAngle,
         weapon: opts.weapon ?? "slashing",
         weightCfg: opts.weightCfg,
         palette: opts.palette,
@@ -882,9 +1012,14 @@ export function stampTokenOverlay(opts) {
         entry.stampedKeys.add(`${seed}:${wtKey}${isDried ? ":dried" : ""}`);
     }
 
+    const tokenRotRad = (resolveTokenRotationDeg(token) * Math.PI) / 180;
+    const localAngle = (opts._isRestamp || opts._isHealMopUp)
+        ? (opts.angle ?? 0)
+        : ((opts.angle ?? 0) - tokenRotRad);
+
     entry.stampedSpecs.push({
         tokenRadius: opts.tokenRadius,
-        angle: opts.angle ?? 0,
+        angle: localAngle,
         weapon: opts.weapon ?? "slashing",
         weightCfg: opts.weightCfg,
         palette: opts.palette,
@@ -905,7 +1040,7 @@ export function stampTokenOverlay(opts) {
         cx: entry.w / 2,
         cy: entry.h / 2,
         tokenRadius: opts.tokenRadius ?? entry.ringRadius ?? (Math.min(entry.w, entry.h) * 0.44),
-        angle: opts.angle ?? 0,
+        angle: localAngle,
         weapon: opts.weapon ?? "slashing",
         weightCfg: opts.weightCfg,
         palette: opts.palette,
@@ -1086,6 +1221,93 @@ export function resolveTokenDamageSeverity(token) {
     return woundScore;
 }
 
+function _tokenHasDriedStains(token, tokenId, actor) {
+    const doc = token?.document ?? token;
+    const isLinked = doc?.actorLink !== false;
+    if (isLinked && actor) {
+        const worldActor = (actor.id && game?.actors?.get?.(actor.id)) || actor;
+        let rawWounds;
+        if (typeof worldActor.getFlag === "function") {
+            try { rawWounds = worldActor.getFlag(MODULE_ID, FLAGS.ACTOR_WOUNDS); } catch {}
+        }
+        if (rawWounds === undefined) {
+            rawWounds = worldActor.flags?.[MODULE_ID]?.[FLAGS.ACTOR_WOUNDS];
+        }
+        if (Array.isArray(rawWounds) && rawWounds.some(w => Boolean(w?.dried))) {
+            return true;
+        }
+    }
+    const entry = _tokenOverlays.get(tokenId);
+    if (entry && (entry.healedResidual || (Array.isArray(entry.stampedSpecs) && entry.stampedSpecs.some(s => Boolean(s?.dried))))) {
+        return true;
+    }
+    return false;
+}
+
+function _tokenHasOnlyDriedStains(tokenId) {
+    const entry = _tokenOverlays.get(tokenId);
+    if (!entry) return false;
+    if (entry.healedResidual) return true;
+    if (!Array.isArray(entry.stampedSpecs) || entry.stampedSpecs.length === 0) return false;
+    return entry.stampedSpecs.every(s => Boolean(s?.dried));
+}
+
+function _spawnWashRinsePlume(tokenId, cx, cy, tokenRadius, palette, wq, stageIndex = 1, sizeMultiplier = 1.0) {
+    if (!wq?.inWater || !palette || palette.material === "dry") return;
+    if (!_renderTexture || !_waterLayer || _waterLayer.destroyed) {
+        _initLayers();
+    }
+    const seedNum = Array.from(`${tokenId}:${Math.round(cx)}:${Math.round(cy)}`).reduce(
+        (acc, ch) => ((acc * 37 + ch.charCodeAt(0)) % 2147483646),
+        131 + stageIndex * 97
+    );
+    const rng = createSeededRng(seedNum);
+    const { smudgeColor, crustColor } = resolveDriedBloodTones(palette, 0.84);
+    const driedWashPalette = {
+        ...palette,
+        primary: smudgeColor,
+        dark: crustColor,
+        bright: smudgeColor
+    };
+    const now = _now();
+    const offAngle = rng() * Math.PI * 2;
+    const offDist = (tokenRadius || 36) * (0.12 + rng() * 0.48);
+    const dropX = cx + Math.cos(offAngle) * offDist;
+    const dropY = cy + Math.sin(offAngle) * offDist;
+    const dropR = Math.max(0.65, (tokenRadius || 36) * (0.022 + rng() * 0.018) * sizeMultiplier);
+    const dropLen = (tokenRadius || 36) * (0.06 + rng() * 0.08) * sizeMultiplier;
+    const washPlume = createWaterPlumeSpec({
+        kind: "droplet",
+        x: dropX,
+        y: dropY,
+        r: dropR,
+        smearLen: dropLen,
+        angle: (wq.flowAngleRad ?? 0) + (rng() - 0.5) * 1.1,
+        waterQuery: wq,
+        isContactPlume: true,
+        opacityScale: 0.36,
+        dispersionScale: 0.38,
+        durationMs: Math.round(WATER_PLUME_DURATION_MS * 0.42),
+        palette: driedWashPalette,
+        color: crustColor
+    }, rng);
+    if (washPlume) {
+        _enqueueWaterPlume(washPlume, now);
+    }
+    if (_activeWaterPlumes.length > 0 && !_tickerBound) {
+        _bindTicker();
+    }
+}
+
+function _cancelTokenWaterWashoff(tokenId) {
+    if (!_activeWaterWashoffs.has(tokenId)) return;
+    _activeWaterWashoffs.delete(tokenId);
+    const entry = _tokenOverlays.get(tokenId);
+    if (entry?.sprite && !entry.sprite.destroyed) {
+        entry.sprite.alpha = 1.0;
+    }
+}
+
 function _washDriedTokenStainsInWater(token, tokenId, actor, palette, cx, cy, tokenRadius, wq) {
     if (!wq?.inWater || !palette || palette.material === "dry") return false;
 
@@ -1137,27 +1359,7 @@ function _washDriedTokenStainsInWater(token, tokenId, actor, palette, cx, cy, to
     }
 
     if (washedAny) {
-        if (!_renderTexture || !_waterLayer || _waterLayer.destroyed) {
-            _initLayers();
-        }
-        const seedNum = Array.from(String(tokenId)).reduce((acc, ch) => ((acc * 37 + ch.charCodeAt(0)) % 2147483646), 131);
-        const washPlume = createWaterPlumeSpec({
-            kind: "droplet",
-            x: cx,
-            y: cy,
-            r: Math.max(2.6, tokenRadius * 0.11),
-            smearLen: tokenRadius * 0.32,
-            angle: wq.flowAngleRad ?? 0,
-            waterQuery: wq,
-            palette,
-            color: palette.primary
-        }, createSeededRng(seedNum));
-        if (washPlume) {
-            _enqueueWaterPlume(washPlume, _now());
-            if (_activeWaterPlumes.length > 0 && !_tickerBound) {
-                _bindTicker();
-            }
-        }
+        _spawnWashRinsePlume(tokenId, cx, cy, tokenRadius, palette, wq, 4, 1.15);
     }
 
     return washedAny;
@@ -1165,7 +1367,7 @@ function _washDriedTokenStainsInWater(token, tokenId, actor, palette, cx, cy, to
 
 /**
  * Synchronize a damaged token's continuous in-water blood leak (proportional to its damage severity),
- * or wash off dried post-heal battle stains when the token wades into an `ionrift-waterline` zone.
+ * or start/update a timed soak to wash off dried post-heal battle stains while wading in `ionrift-waterline`.
  * @param {Token|TokenDocument|string} tokenOrId
  * @param {Array<Object>|null} [explicitWaterZones=null]
  */
@@ -1177,6 +1379,7 @@ export function syncTokenWaterLeak(tokenOrId, explicitWaterZones = null) {
     if (!tokenId) return;
 
     if (!token || token.destroyed || token._destroyed) {
+        _cancelTokenWaterWashoff(tokenId);
         for (let i = _activeShoreSeepages.length - 1; i >= 0; i--) {
             if (_activeShoreSeepages[i]?.isTokenLeak && _activeShoreSeepages[i]?.tokenId === tokenId) {
                 _activeShoreSeepages.splice(i, 1);
@@ -1200,8 +1403,41 @@ export function syncTokenWaterLeak(tokenOrId, explicitWaterZones = null) {
     const wq = zones.length > 0 ? queryWaterAt(cx, cy, zones) : null;
     const tokenRadius = resolveVisualTokenRadius(token, actor, w, h);
 
-    if (wq?.inWater) {
-        _washDriedTokenStainsInWater(token, tokenId, actor, palette, cx, cy, tokenRadius, wq);
+    if (wq?.inWater && palette && palette.material !== "dry" && _tokenHasDriedStains(token, tokenId, actor)) {
+        const existingWash = _activeWaterWashoffs.get(tokenId);
+        if (existingWash) {
+            existingWash.token = token;
+            existingWash.actor = actor;
+            existingWash.palette = palette;
+            existingWash.cx = cx;
+            existingWash.cy = cy;
+            existingWash.tokenRadius = tokenRadius;
+            existingWash.wq = wq;
+        } else {
+            if (!_renderTexture || !_waterLayer || _waterLayer.destroyed) {
+                _initLayers();
+            }
+            _activeWaterWashoffs.set(tokenId, {
+                tokenId,
+                token,
+                actor,
+                palette,
+                cx,
+                cy,
+                tokenRadius,
+                wq,
+                startTime: _now(),
+                durationMs: WATER_WASH_SOAK_MS,
+                frame: 0,
+                maxFrames: Math.max(30, Math.round(WATER_WASH_SOAK_MS / 16.67)),
+                shedStages: 0
+            });
+            if (!_tickerBound) {
+                _bindTicker();
+            }
+        }
+    } else {
+        _cancelTokenWaterWashoff(tokenId);
     }
 
     const severity = resolveTokenDamageSeverity(token);
@@ -1211,13 +1447,25 @@ export function syncTokenWaterLeak(tokenOrId, explicitWaterZones = null) {
         for (let i = _activeShoreSeepages.length - 1; i >= 0; i--) {
             const ex = _activeShoreSeepages[i];
             if (ex?.isTokenLeak && ex.tokenId === tokenId) {
-                ex.fadingOut = true;
+                if ((ex.frame ?? 0) < 0 || (typeof ex.elapsedMs === "number" && ex.elapsedMs < 550)) {
+                    _activeShoreSeepages.splice(i, 1);
+                } else {
+                    ex.detached = true;
+                    ex.fadingOut = true;
+                }
             }
         }
         return;
     }
 
-    const seedNum = Array.from(String(tokenId)).reduce((acc, ch) => ((acc * 31 + ch.charCodeAt(0)) % 2147483646), 73);
+    const liveX = typeof token.x === "number" ? (token.x + w / 2) : cx;
+    const liveY = typeof token.y === "number" ? (token.y + h / 2) : cy;
+    const isMoving = Math.hypot(cx - liveX, cy - liveY) > 6;
+
+    const seedNum = Array.from(`${tokenId}:${Math.round(cx)}:${Math.round(cy)}`).reduce(
+        (acc, ch) => ((acc * 31 + ch.charCodeAt(0)) % 2147483646),
+        73
+    );
     const leakSpec = createTokenWaterLeakSpec({
         tokenId,
         x: cx,
@@ -1226,7 +1474,7 @@ export function syncTokenWaterLeak(tokenOrId, explicitWaterZones = null) {
         damageSeverity: severity,
         palette,
         waterQuery: wq,
-        delayMs: 0
+        delayMs: isMoving ? 280 : 0
     }, createSeededRng(seedNum));
 
     if (leakSpec) {
@@ -1259,6 +1507,7 @@ export function getTokenOverlayStampKeys(tokenOrId) {
  */
 export function clearTokenMarks() {
     _activeTokenDrips.length = 0;
+    _activeWaterWashoffs.clear();
     for (let i = _activeShoreSeepages.length - 1; i >= 0; i--) {
         if (_activeShoreSeepages[i]?.isTokenLeak) {
             _activeShoreSeepages.splice(i, 1);
@@ -1290,6 +1539,7 @@ export function clearDecals() {
     _activeWaterPlumes.length = 0;
     _activeShoreRunoffs.length = 0;
     _activeShoreSeepages.length = 0;
+    _activeWaterWashoffs.clear();
     if (_waterLayer) _waterLayer.clear();
     if (_flightPoolLayer) _flightPoolLayer.clear();
     if (_flightLayer) _flightLayer.clear();
@@ -1315,6 +1565,7 @@ export function destroySplatter() {
     _activeWaterPlumes.length = 0;
     _activeShoreRunoffs.length = 0;
     _activeShoreSeepages.length = 0;
+    _activeWaterWashoffs.clear();
     _stampCount = 0;
     clearTokenMarks();
     if (_waterLayer) {
@@ -1397,7 +1648,7 @@ export function getActiveShoreSeepageCount() {
 export function getActiveTokenWaterLeakCount() {
     let count = 0;
     for (const sp of _activeShoreSeepages) {
-        if (sp?.isTokenLeak) count++;
+        if (sp?.isTokenLeak && !sp.detached) count++;
     }
     return count;
 }
@@ -1432,6 +1683,7 @@ function _tick() {
         && !_activeWaterPlumes.length
         && !_activeShoreRunoffs.length
         && !_activeShoreSeepages.length
+        && !_activeWaterWashoffs.size
     ) {
         if (_waterLayer) _waterLayer.clear();
         if (_flightPoolLayer) _flightPoolLayer.clear();
@@ -1455,7 +1707,7 @@ function _tick() {
         s.frame = (s.frame ?? 0) + dtScale;
         const timeProgress = (now - s.startTime) / s.durationMs;
         const frameProgress = s.frame / (s.maxFrames || 12);
-        const progress = elapsedMs >= 1.5 ? timeProgress : Math.max(timeProgress, frameProgress);
+        const progress = Math.max(timeProgress, frameProgress);
         s.currentProgress = progress;
 
         if (progress >= 1.0) {
@@ -1480,7 +1732,12 @@ function _tick() {
         _stepTokenDrips(now, dtScale, elapsedMs);
     }
 
-    if (_activeWaterPlumes.length > 0 || _activeShoreRunoffs.length > 0 || _activeShoreSeepages.length > 0) {
+    if (
+        _activeWaterPlumes.length > 0
+        || _activeShoreRunoffs.length > 0
+        || _activeShoreSeepages.length > 0
+        || _activeWaterWashoffs.size > 0
+    ) {
         _stepWaterAndShoreEffects(now, dtScale, elapsedMs);
     } else if (_waterLayer) {
         _waterLayer.clear();
@@ -1495,6 +1752,7 @@ function _tick() {
         && !_activeWaterPlumes.length
         && !_activeShoreRunoffs.length
         && !_activeShoreSeepages.length
+        && !_activeWaterWashoffs.size
     ) {
         if (_waterLayer) _waterLayer.clear();
         if (_flightPoolLayer) _flightPoolLayer.clear();
@@ -1506,13 +1764,78 @@ function _tick() {
 function _stepWaterAndShoreEffects(now, dtScale = 1.0, elapsedMs = 0) {
     const dryReadyRunoffs = [];
 
+    for (const [tokenId, wo] of _activeWaterWashoffs) {
+        const liveTok = wo.token
+            ?? canvas?.tokens?.get?.(tokenId)
+            ?? canvas?.tokens?.placeables?.find?.(t => t.id === tokenId)
+            ?? null;
+        if (!liveTok || liveTok.destroyed || liveTok._destroyed || !wo.wq?.inWater) {
+            _cancelTokenWaterWashoff(tokenId);
+            continue;
+        }
+
+        const doc = liveTok.document ?? liveTok;
+        const gridSize = canvas?.grid?.size ?? 100;
+        const w = liveTok.w ?? liveTok.bounds?.width ?? ((doc?.width ?? 1) * gridSize);
+        const h = liveTok.h ?? liveTok.bounds?.height ?? ((doc?.height ?? 1) * gridSize);
+        const rawX = typeof liveTok.x === "number" ? liveTok.x : (typeof doc?.x === "number" ? doc.x : null);
+        const rawY = typeof liveTok.y === "number" ? liveTok.y : (typeof doc?.y === "number" ? doc.y : null);
+        if (rawX !== null && rawY !== null) {
+            wo.cx = rawX + w / 2;
+            wo.cy = rawY + h / 2;
+        }
+
+        wo.frame = (wo.frame ?? 0) + dtScale;
+        const timeProgress = (now - wo.startTime) / wo.durationMs;
+        const frameProgress = wo.frame / (wo.maxFrames || 270);
+        const progress = Math.max(timeProgress, frameProgress);
+
+        // Emit progressive rinse plumes as the water loosens the dried blood during the soak
+        if ((wo.shedStages ?? 0) === 0 && progress >= 0.10) {
+            wo.shedStages = 1;
+            _spawnWashRinsePlume(tokenId, wo.cx, wo.cy, wo.tokenRadius, wo.palette, wo.wq, 1, 0.72);
+        } else if (wo.shedStages === 1 && progress >= 0.45) {
+            wo.shedStages = 2;
+            _spawnWashRinsePlume(tokenId, wo.cx, wo.cy, wo.tokenRadius, wo.palette, wo.wq, 2, 0.88);
+        } else if (wo.shedStages === 2 && progress >= 0.78) {
+            wo.shedStages = 3;
+            _spawnWashRinsePlume(tokenId, wo.cx, wo.cy, wo.tokenRadius, wo.palette, wo.wq, 3, 1.0);
+        }
+
+        // Soften dried stain overlay opacity while soaking if all stamps on the token are dried
+        if (_tokenHasOnlyDriedStains(tokenId)) {
+            const entry = _tokenOverlays.get(tokenId);
+            if (entry?.sprite && !entry.sprite.destroyed) {
+                entry.sprite.alpha = Math.max(0.18, 1 - Math.max(0, Math.min(1, progress)) * 0.78);
+            }
+        }
+
+        if (progress >= 1.0) {
+            _activeWaterWashoffs.delete(tokenId);
+            const entry = _tokenOverlays.get(tokenId);
+            if (entry?.sprite && !entry.sprite.destroyed) {
+                entry.sprite.alpha = 1.0;
+            }
+            _washDriedTokenStainsInWater(
+                liveTok,
+                tokenId,
+                wo.actor,
+                wo.palette,
+                wo.cx,
+                wo.cy,
+                wo.tokenRadius,
+                wo.wq
+            );
+        }
+    }
+
     for (let i = _activeWaterPlumes.length - 1; i >= 0; i--) {
         const pl = _activeWaterPlumes[i];
         syncWaterEffectFlow(pl);
         pl.frame = (pl.frame ?? 0) + dtScale;
         const timeProgress = (now - pl.startTime) / pl.durationMs;
         const frameProgress = pl.frame / (pl.maxFrames || 2400);
-        const progress = elapsedMs >= 1.5 ? timeProgress : Math.max(timeProgress, frameProgress);
+        const progress = Math.max(timeProgress, frameProgress);
         pl.currentProgress = progress;
 
         if (progress >= 1.0) {
@@ -1526,7 +1849,7 @@ function _stepWaterAndShoreEffects(now, dtScale = 1.0, elapsedMs = 0) {
         ro.frame = (ro.frame ?? 0) + dtScale;
         const timeProgress = (now - ro.startTime) / ro.durationMs;
         const frameProgress = ro.frame / (ro.maxFrames || 2160);
-        const progress = elapsedMs >= 1.5 ? timeProgress : Math.max(timeProgress, frameProgress);
+        const progress = Math.max(timeProgress, frameProgress);
         ro.currentProgress = progress;
 
         if (!ro.dryBankBaked && progress >= 0.16) {
@@ -1544,37 +1867,53 @@ function _stepWaterAndShoreEffects(now, dtScale = 1.0, elapsedMs = 0) {
     for (let i = _activeShoreSeepages.length - 1; i >= 0; i--) {
         const sp = _activeShoreSeepages[i];
         if (sp.isTokenLeak && sp.tokenId) {
-            const liveTok = canvas?.tokens?.get?.(sp.tokenId)
-                ?? canvas?.tokens?.placeables?.find?.(t => t.id === sp.tokenId)
-                ?? null;
-            if (!liveTok || liveTok.destroyed || liveTok._destroyed) {
-                _activeShoreSeepages.splice(i, 1);
-                continue;
-            }
-            const doc = liveTok.document ?? liveTok;
-            const gridSize = canvas?.grid?.size ?? 100;
-            const w = liveTok.w ?? liveTok.bounds?.width ?? ((doc?.width ?? 1) * gridSize);
-            const h = liveTok.h ?? liveTok.bounds?.height ?? ((doc?.height ?? 1) * gridSize);
-            const rawX = typeof liveTok.x === "number" ? liveTok.x : (typeof doc?.x === "number" ? doc.x : null);
-            const rawY = typeof liveTok.y === "number" ? liveTok.y : (typeof doc?.y === "number" ? doc.y : null);
-            const cx = rawX !== null ? (rawX + w / 2) : (liveTok.center?.x ?? 0);
-            const cy = rawY !== null ? (rawY + h / 2) : (liveTok.center?.y ?? 0);
-            sp.x = cx;
-            sp.y = cy;
-            sp.shoreX = cx;
-            sp.shoreY = cy;
-            sp.bankX = cx;
-            sp.bankY = cy;
+            if (!sp.detached) {
+                const liveTok = canvas?.tokens?.get?.(sp.tokenId)
+                    ?? canvas?.tokens?.placeables?.find?.(t => t.id === sp.tokenId)
+                    ?? null;
+                if (!liveTok || liveTok.destroyed || liveTok._destroyed) {
+                    sp.detached = true;
+                    sp.fadingOut = true;
+                } else {
+                    const doc = liveTok.document ?? liveTok;
+                    const gridSize = canvas?.grid?.size ?? 100;
+                    const w = liveTok.w ?? liveTok.bounds?.width ?? ((doc?.width ?? 1) * gridSize);
+                    const h = liveTok.h ?? liveTok.bounds?.height ?? ((doc?.height ?? 1) * gridSize);
+                    const rawX = typeof liveTok.x === "number" ? liveTok.x : (typeof doc?.x === "number" ? doc.x : null);
+                    const rawY = typeof liveTok.y === "number" ? liveTok.y : (typeof doc?.y === "number" ? doc.y : null);
+                    const cx = rawX !== null ? (rawX + w / 2) : (liveTok.center?.x ?? 0);
+                    const cy = rawY !== null ? (rawY + h / 2) : (liveTok.center?.y ?? 0);
 
-            const liveSeverity = resolveTokenDamageSeverity(liveTok);
-            if (liveSeverity <= 0.02) {
-                sp.fadingOut = true;
-            } else {
-                sp.damageSeverity = liveSeverity;
+                    // Never drag the water blood pool along with a moving token: if the token walks away
+                    // from where the pool formed, detach the pool in place (or cancel if still unformed)
+                    const moveDist = Math.hypot(cx - (sp.x ?? sp.shoreX), cy - (sp.y ?? sp.shoreY));
+                    if (moveDist > Math.max(8, (sp.tokenRadius || 36) * 0.24)) {
+                        if ((sp.frame ?? 0) < 0) {
+                            _activeShoreSeepages.splice(i, 1);
+                            continue;
+                        }
+                        sp.detached = true;
+                        sp.fadingOut = true;
+                    } else {
+                        const liveSeverity = resolveTokenDamageSeverity(liveTok);
+                        if (liveSeverity <= 0.02) {
+                            sp.fadingOut = true;
+                        } else {
+                            sp.damageSeverity = liveSeverity;
+                        }
+                    }
+                }
             }
 
             if (sp.fadingOut) {
-                sp.fadeMultiplier = Math.max(0, (sp.fadeMultiplier ?? 1.0) - 0.025 * dtScale);
+                const driftStep = (0.16 + (sp.speed || 0.65) * 0.22) * dtScale;
+                sp.x = (sp.x ?? sp.shoreX) + (sp.driftX || 0) * driftStep;
+                sp.y = (sp.y ?? sp.shoreY) + (sp.driftY || 0) * driftStep;
+                sp.shoreX = sp.x;
+                sp.shoreY = sp.y;
+                sp.bankX = sp.x;
+                sp.bankY = sp.y;
+                sp.fadeMultiplier = Math.max(0, (sp.fadeMultiplier ?? 1.0) - 0.018 * dtScale);
                 if (sp.fadeMultiplier <= 0.01) {
                     _activeShoreSeepages.splice(i, 1);
                     continue;
@@ -1593,7 +1932,7 @@ function _stepWaterAndShoreEffects(now, dtScale = 1.0, elapsedMs = 0) {
         sp.frame = (sp.frame ?? 0) + dtScale;
         const timeProgress = (now - sp.startTime) / sp.durationMs;
         const frameProgress = sp.frame / (sp.maxFrames || 14400);
-        const progress = elapsedMs >= 1.5 ? timeProgress : Math.max(timeProgress, frameProgress);
+        const progress = Math.max(timeProgress, frameProgress);
         sp.currentProgress = progress;
         sp.elapsedMs = Math.max(0, progress * (sp.durationMs || SHORE_SEEPAGE_DURATION_MS));
 
@@ -1632,10 +1971,16 @@ function _renderWaterLayer() {
     ensureGraphicsCompat(_waterLayer);
     _waterLayer.clear();
 
+    const seepageLinks = evaluateShoreSeepageLinks(_activeShoreSeepages);
+
     for (const sp of _activeShoreSeepages) {
         const prog = sp.currentProgress ?? 0;
         if (prog <= 0 || prog >= 1) continue;
         drawShoreSeepageGfx(_waterLayer, sp, prog, sp.elapsedMs, 0, 0);
+    }
+
+    if (seepageLinks.length > 0) {
+        drawShoreSeepageLinksGfx(_waterLayer, seepageLinks, 0, 0);
     }
 
     for (const ro of _activeShoreRunoffs) {
@@ -1716,6 +2061,9 @@ function _stepTokenDrips(now, dtScale = 1.0, elapsedMs = 0) {
             entry.dripGfx.scale?.copyFrom?.(entry.sprite.scale);
             if (typeof entry.sprite.angle === "number") {
                 entry.dripGfx.angle = entry.sprite.angle;
+            }
+            if (typeof entry.sprite.rotation === "number") {
+                entry.dripGfx.rotation = entry.sprite.rotation;
             }
         }
         const activeList = activeByToken.get(tokenId);
@@ -2239,28 +2587,19 @@ function _createTokenVisibilityContext(token, entry) {
     const scaleY = doc?.texture?.scaleY ?? 1;
     const meshW = Math.max(8, Math.abs(token?.mesh?.width || (w * Math.abs(scaleX))));
     const meshH = Math.max(8, Math.abs(token?.mesh?.height || (h * Math.abs(scaleY))));
-    const meshRad = typeof token?.mesh?.rotation === "number"
-        ? token.mesh.rotation
-        : (typeof token?.mesh?.angle === "number"
-            ? ((token.mesh.angle * Math.PI) / 180)
-            : (((doc?.rotation ?? 0) * Math.PI) / 180));
-    const cos = Math.cos(-meshRad);
-    const sin = Math.sin(-meshRad);
     const signX = scaleX < 0 ? -1 : 1;
     const signY = scaleY < 0 ? -1 : 1;
 
+    // Because the token overlay sprite itself rotates around (cx, cy) with the token's visual angle,
+    // its RenderTexture is in the token's unrotated local space (matching the unrotated alphaData grid).
     const localRx = (centroidU - 0.5) * meshW * signX;
     const localRy = (centroidV - 0.5) * meshH * signY;
-    const fwdCos = Math.cos(meshRad);
-    const fwdSin = Math.sin(meshRad);
-    const visibleCx = cx + (localRx * fwdCos - localRy * fwdSin);
-    const visibleCy = cy + (localRx * fwdSin + localRy * fwdCos);
+    const visibleCx = cx + localRx;
+    const visibleCy = cy + localRy;
 
     const sampleAlpha = (px, py) => {
-        const dx = px - cx;
-        const dy = py - cy;
-        const rx = (dx * cos - dy * sin) * signX;
-        const ry = (dx * sin + dy * cos) * signY;
+        const rx = (px - cx) * signX;
+        const ry = (py - cy) * signY;
         const u = 0.5 + rx / meshW;
         const v = 0.5 + ry / meshH;
         if (u < 0.01 || u > 0.99 || v < 0.01 || v > 0.99) return 0;
@@ -2335,6 +2674,7 @@ function _ensureTokenOverlay(token, explicitRingRadius = null) {
     );
     if (isAttached) {
         _ensureOrderAboveVoidMesh(token, existing);
+        syncTokenOverlayRotation(token);
         return existing;
     }
     if (existing) {
@@ -2418,6 +2758,8 @@ function _ensureTokenOverlay(token, explicitRingRadius = null) {
 
     const entry = { rt, poolRt, sprite, poolSprite, dripGfx, mask, w, h, ringRadius, alphaData };
     _tokenOverlays.set(token.id, entry);
+    _ensureRefreshTokenObserver();
+    syncTokenOverlayRotation(token);
     return entry;
 }
 

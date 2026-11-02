@@ -14,7 +14,8 @@ import {
 } from "../models/SplatterParticle.mjs";
 import {
     evaluateWaterPlumeAtProgress,
-    evaluateShoreSeepageAtProgress
+    evaluateShoreSeepageAtProgress,
+    evaluateShoreSeepageLinks
 } from "../models/WaterlinePlume.mjs";
 
 /** Scene-px distance between soft pool stamps along a baked rivulet, independent of sample density. */
@@ -75,9 +76,9 @@ export function resolveDriedBloodTones(palette = PALETTES.humanoid, rustShift = 
     const b0 = baseHex & 0xFF;
 
     const isRedDominant = r0 > g0 * 1.4 && r0 > b0 * 1.4;
-    const targetR = isRedDominant ? 0x3A : 0x28;
-    const targetG = isRedDominant ? 0x18 : 0x1F;
-    const targetB = isRedDominant ? 0x11 : 0x1A;
+    const targetR = isRedDominant ? 0x42 : 0x2E;
+    const targetG = isRedDominant ? 0x1A : 0x22;
+    const targetB = isRedDominant ? 0x12 : 0x1C;
     const shift = Math.max(0, Math.min(1, isRedDominant ? rustShift : rustShift * 0.75));
 
     const sr = Math.max(0, Math.min(255, Math.round(r0 + (targetR - r0) * shift)));
@@ -93,7 +94,7 @@ export function resolveDriedBloodTones(palette = PALETTES.humanoid, rustShift = 
     return {
         smudgeColor,
         crustColor,
-        baseAlpha: 0.34
+        baseAlpha: 0.41
     };
 }
 
@@ -612,7 +613,7 @@ export function drawDriedTokenStainGfx(gfx, opts, rng = Math.random) {
         const cutAngle = angle + swingParity * swingTheta + (rng() - 0.5) * 0.25;
         const perp = cutAngle + Math.PI / 2;
         const flankShift = tokenRadius * (rng() - 0.5) * 0.42;
-        const halfLen = tokenRadius * (0.14 + rng() * 0.10);
+        const halfLen = tokenRadius * (0.17 + rng() * 0.12);
         const rawMidX = anchorCx + Math.cos(perp) * flankShift;
         const rawMidY = anchorCy + Math.sin(perp) * flankShift;
         const midPt = resolveVisibleTokenPoint(rawMidX, rawMidY, anchorCx, anchorCy, tokenRadius, isVisiblePixel, rng);
@@ -623,7 +624,7 @@ export function drawDriedTokenStainGfx(gfx, opts, rng = Math.random) {
                 midPt.y - Math.sin(cutAngle) * halfLen,
                 midPt.x + Math.cos(cutAngle) * halfLen,
                 midPt.y + Math.sin(cutAngle) * halfLen,
-                0.85,
+                1.02,
                 palette,
                 rng
             );
@@ -676,10 +677,10 @@ export function drawDriedTokenStainGfx(gfx, opts, rng = Math.random) {
     }
 
     // 1. Soft, low-alpha multi-lobe dried fabric/armor smudge (matte, zero wet pooling)
-    const smudgeLobes = 3 + (weightCfg.mult >= 1.0 ? 1 : 0);
+    const smudgeLobes = 4 + (weightCfg.mult >= 1.0 ? 1 : 0);
     for (let b = 0; b < smudgeLobes; b++) {
         const ba = baseAngle + (rng() - 0.5) * 1.45;
-        const bd = rng() * (tokenRadius * 0.16);
+        const bd = rng() * (tokenRadius * 0.19);
         const lPt = resolveVisibleTokenPoint(
             anchorPt.x + Math.cos(ba) * bd,
             anchorPt.y + Math.sin(ba) * bd,
@@ -691,27 +692,27 @@ export function drawDriedTokenStainGfx(gfx, opts, rng = Math.random) {
         );
         if (!lPt.valid) continue;
 
-        const baseR = (2.1 + rng() * 2.2) * Math.max(0.75, Math.min(1.25, 0.80 + weightCfg.mult * 0.25));
-        const lobeAlpha = baseAlpha * (0.34 + rng() * 0.14);
+        const baseR = (2.5 + rng() * 2.65) * Math.max(0.75, Math.min(1.25, 0.80 + weightCfg.mult * 0.25));
+        const lobeAlpha = baseAlpha * (0.41 + rng() * 0.17);
 
         // Outer feathered crust halo + inner matte smudge core
-        gfx.beginFill(crustColor, lobeAlpha * 0.65);
-        gfx.drawCircle(lPt.x, lPt.y, baseR * 1.28);
+        gfx.beginFill(crustColor, lobeAlpha * 0.72);
+        gfx.drawCircle(lPt.x, lPt.y, baseR * 1.32);
         gfx.endFill();
 
         gfx.beginFill(smudgeColor, lobeAlpha);
-        gfx.drawCircle(lPt.x, lPt.y, baseR * 0.82);
+        gfx.drawCircle(lPt.x, lPt.y, baseR * 0.86);
         gfx.endFill();
     }
 
     // 2. Oxidized matte micro-spatter flecks around the smudge
-    const dryFleckCount = Math.max(6, Math.round((8 + weightCfg.mult * 4) * volumeMult));
+    const dryFleckCount = Math.max(7, Math.round((10 + weightCfg.mult * 5) * volumeMult));
     const faceClearCenterY = cy - tokenRadius * 0.10;
     const clearFaceR = tokenRadius * 0.34 * edgeBias;
 
     for (let f = 0; f < dryFleckCount; f++) {
         const fa = rng() * Math.PI * 2;
-        const fd = 2.2 + Math.pow(rng(), 0.85) * (tokenRadius * 0.30);
+        const fd = 2.2 + Math.pow(rng(), 0.85) * (tokenRadius * 0.34);
         let fx = anchorPt.x + Math.cos(fa) * fd;
         let fy = anchorPt.y + Math.sin(fa) * fd;
 
@@ -728,18 +729,18 @@ export function drawDriedTokenStainGfx(gfx, opts, rng = Math.random) {
         const fPt = resolveVisibleTokenPoint(fx, fy, anchorCx, anchorCy, tokenRadius, isVisiblePixel, rng);
         if (!fPt.valid) continue;
 
-        const fr = 0.55 + rng() * 1.05;
+        const fr = 0.66 + rng() * 1.26;
         const fleckColor = (f % 2 === 0) ? crustColor : smudgeColor;
-        const fleckAlpha = baseAlpha * (0.72 + rng() * 0.32);
+        const fleckAlpha = Math.min(0.88, baseAlpha * (0.78 + rng() * 0.34));
 
         gfx.beginFill(fleckColor, fleckAlpha);
         gfx.drawCircle(fPt.x, fPt.y, fr);
-        if (rng() < 0.42) {
+        if (rng() < 0.46) {
             const lobeA = rng() * Math.PI * 2;
             gfx.drawCircle(
                 fPt.x + Math.cos(lobeA) * fr * 0.48,
                 fPt.y + Math.sin(lobeA) * fr * 0.48,
-                fr * 0.62
+                fr * 0.65
             );
         }
         gfx.endFill();
@@ -1805,26 +1806,44 @@ export function drawShoreSeepageGfx(gfx, seepage, progress = 0.25, elapsedMs = u
     // 1. Soft feathered shoreline contact cushion bridging from the bank edge outward along the water drift
     const men = state.meniscus;
     if (men && men.haloAlpha > 0.005) {
-        const mx = men.x - offsetX;
-        const my = men.y - offsetY;
-        const dx = seepage.driftX ?? seepage.shoreNormalX ?? 1;
-        const dy = seepage.driftY ?? seepage.shoreNormalY ?? 0;
-        const tx = seepage.downBankTangX ?? -dy;
-        const ty = seepage.downBankTangY ?? dx;
+        if (Array.isArray(men.lobes) && men.lobes.length > 0) {
+            for (let m = 0; m < men.lobes.length; m++) {
+                const ml = men.lobes[m];
+                const lx = ml.x - offsetX;
+                const ly = ml.y - offsetY;
+                if (ml.haloAlpha > 0.004) {
+                    gfx.beginFill(brightColor, ml.haloAlpha * 0.72);
+                    gfx.drawCircle(lx, ly, ml.haloR);
+                    gfx.endFill();
+                }
+                if (ml.coreAlpha > 0.005) {
+                    gfx.beginFill(baseColor, ml.coreAlpha * 0.84);
+                    gfx.drawCircle(lx, ly, ml.r);
+                    gfx.endFill();
+                }
+            }
+        } else {
+            const mx = men.x - offsetX;
+            const my = men.y - offsetY;
+            const dx = seepage.driftX ?? seepage.shoreNormalX ?? 1;
+            const dy = seepage.driftY ?? seepage.shoreNormalY ?? 0;
+            const tx = seepage.downBankTangX ?? -dy;
+            const ty = seepage.downBankTangY ?? dx;
 
-        for (const lobe of [-0.55, 0.0, 0.60]) {
-            const outStep = (1.0 - Math.abs(lobe) * 0.45) * (men.rx * 0.65);
-            const lx = mx + tx * (men.ry * lobe * 0.65) + dx * outStep;
-            const ly = my + ty * (men.ry * lobe * 0.65) + dy * outStep;
-            const rFactor = 1.0 - Math.abs(lobe) * 0.25;
+            for (const lobe of [-0.55, 0.0, 0.60]) {
+                const outStep = (1.0 - Math.abs(lobe) * 0.45) * (men.rx * 0.65);
+                const lx = mx + tx * (men.ry * lobe * 0.65) + dx * outStep;
+                const ly = my + ty * (men.ry * lobe * 0.65) + dy * outStep;
+                const rFactor = 1.0 - Math.abs(lobe) * 0.25;
 
-            gfx.beginFill(brightColor, men.haloAlpha * 0.72 * rFactor);
-            gfx.drawCircle(lx, ly, men.ry * 1.85 * rFactor);
-            gfx.endFill();
+                gfx.beginFill(brightColor, men.haloAlpha * 0.72 * rFactor);
+                gfx.drawCircle(lx, ly, men.ry * 1.85 * rFactor);
+                gfx.endFill();
 
-            gfx.beginFill(baseColor, men.coreAlpha * 0.84 * rFactor);
-            gfx.drawCircle(lx, ly, men.ry * 1.02 * rFactor);
-            gfx.endFill();
+                gfx.beginFill(baseColor, men.coreAlpha * 0.84 * rFactor);
+                gfx.drawCircle(lx, ly, men.ry * 1.02 * rFactor);
+                gfx.endFill();
+            }
         }
     }
 
@@ -1895,3 +1914,55 @@ export function drawShoreSeepageGfx(gfx, seepage, progress = 0.25, elapsedMs = u
         }
     }
 }
+
+/**
+ * Render littoral shoreline ribbons and shared downstream confluence clouds linking
+ * neighboring active shoreline seepages into an interconnected blood wash.
+ * @param {PIXI.Graphics} gfx
+ * @param {Array<Object>} links - Output of `evaluateShoreSeepageLinks(seepages)`
+ * @param {number} [offsetX=0]
+ * @param {number} [offsetY=0]
+ */
+export function drawShoreSeepageLinksGfx(gfx, links, offsetX = 0, offsetY = 0) {
+    if (!gfx || !Array.isArray(links) || !links.length) return;
+    ensureGraphicsCompat(gfx);
+
+    for (let i = 0; i < links.length; i++) {
+        const link = links[i];
+        const baseColor = link.palette?.primary ?? 0x7A0912;
+        const brightColor = link.palette?.bright ?? shiftBloodTone(baseColor, 1.18);
+
+        const shoreNodes = link.shoreNodes || [];
+        for (let s = 0; s < shoreNodes.length; s++) {
+            const sn = shoreNodes[s];
+            if (sn.alpha <= 0.005) continue;
+            const sx = sn.x - offsetX;
+            const sy = sn.y - offsetY;
+            gfx.beginFill(brightColor, sn.alpha * 0.45);
+            gfx.drawCircle(sx, sy, sn.r * 1.65);
+            gfx.endFill();
+
+            gfx.beginFill(baseColor, sn.alpha * 0.78);
+            gfx.drawCircle(sx, sy, sn.r * 0.95);
+            gfx.endFill();
+        }
+
+        const wakeLobes = link.wakeLobes || [];
+        for (let w = 0; w < wakeLobes.length; w++) {
+            const wl = wakeLobes[w];
+            const wx = wl.x - offsetX;
+            const wy = wl.y - offsetY;
+            if (wl.haloAlpha > 0.003) {
+                gfx.beginFill(brightColor, wl.haloAlpha * 0.85);
+                gfx.drawCircle(wx, wy, wl.r * 1.35);
+                gfx.endFill();
+            }
+            if (wl.coreAlpha > 0.003) {
+                gfx.beginFill(baseColor, wl.coreAlpha);
+                gfx.drawCircle(wx, wy, wl.r * 0.90);
+                gfx.endFill();
+            }
+        }
+    }
+}
+export { evaluateShoreSeepageLinks };

@@ -23,7 +23,8 @@ import {
     mopUpTokenOverlayMarks,
     clearTokenOverlay,
     getTokenOverlayStampKeys,
-    shouldTokenSplatter
+    shouldTokenSplatter,
+    syncTokenOverlayRotation
 } from "./SplatterService.mjs";
 import { createSeededRng } from "../utils/prng.mjs";
 
@@ -452,7 +453,10 @@ export function syncTokenWounds(token, options = {}) {
     if (existingKeys) {
         const matches = existingKeys.size === expectedKeys.length
             && expectedKeys.every(k => existingKeys.has(k));
-        if (matches) return;
+        if (matches) {
+            syncTokenOverlayRotation(token);
+            return;
+        }
         clearTokenOverlay(token.id);
     }
 
@@ -477,6 +481,7 @@ export function syncTokenWounds(token, options = {}) {
             tokenId: token.id,
             tokenRadius,
             angle: typeof w.a === "number" ? w.a : 0,
+            _isRestamp: true,
             weapon: w.w || "slashing",
             weightCfg,
             palette,

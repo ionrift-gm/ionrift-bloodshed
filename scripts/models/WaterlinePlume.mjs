@@ -669,11 +669,14 @@ export function createWaterPlumeSpec(opts, rng = Math.random) {
         y = 0,
         r: optR,
         radius: optRadius,
+        smearLen = 0,
         angle = 0,
         spinePts = null,
         palette = PALETTES.humanoid,
         waterQuery = null,
         isContactPlume = false,
+        opacityScale = 1.0,
+        dispersionScale = 1.0,
         delayMs = 0,
         durationMs: explicitDuration
     } = opts;
@@ -700,13 +703,18 @@ export function createWaterPlumeSpec(opts, rng = Math.random) {
     const baseDuration = explicitDuration
         ?? Math.round(WATER_PLUME_DURATION_MS * (0.90 + rng() * 0.26) / Math.pow(Math.max(0.30, proportionalSpeed), 0.25));
 
-    // Proportional subsurface drift distance: moves noticeably slower than 1:1 surface wave speed
-    // while remaining clearly indicative of water flow direction and speed
+    // Proportional subsurface drift distance with wide per-plume variation in length and angle skew
     const archetypeDriftMult = wq.archetype === "river"
         ? 1.12
         : (wq.archetype === "ocean" || wq.archetype === "coast" ? 0.95 : 0.68);
-    const maxDriftPx = (18 + 38 * proportionalSpeed) * archetypeDriftMult * (0.90 + rng() * 0.22);
+    const maxDriftPx = (16 + 40 * proportionalSpeed) * archetypeDriftMult * (0.52 + Math.pow(rng(), 0.9) * 1.25);
+    const driftSkew = (rng() - 0.5) * (kind === "wade" || kind === "droplet" ? 0.68 : 0.46);
+    const cosSkew = Math.cos(driftSkew);
+    const sinSkew = Math.sin(driftSkew);
+    const plumeDriftX = wq.driftX * cosSkew - wq.driftY * sinSkew;
+    const plumeDriftY = wq.driftX * sinSkew + wq.driftY * cosSkew;
 
+    let plumeProfile = kind;
     const nodes = [];
     if (kind === "slice" && Array.isArray(spinePts) && spinePts.length >= 2) {
         const stride = Math.max(1, Math.floor(spinePts.length / 10));
@@ -718,12 +726,12 @@ export function createWaterPlumeSpec(opts, rng = Math.random) {
                 y: pt.y,
                 originX: pt.x,
                 originY: pt.y,
-                r: Math.max(2.2, (pt.w || radius) * (1.42 + 0.38 * Math.sin(frac * Math.PI))),
-                streamRank: frac * 0.55,
-                mobility: 0.42 + frac * 0.58 + (rng() - 0.5) * 0.12,
-                curlAmp: (4.2 + rng() * 5.5) * (0.65 + frac * 0.45),
-                curlPhase: frac * Math.PI * 2.0 + rng() * 1.4,
-                shorePull: Math.max(0, 1 - (pt.signedDist ?? wq.signedDist) / 68) * (12.0 + frac * 8.0),
+                r: Math.max(1.8, (pt.w || radius) * (1.15 + 0.55 * Math.sin(frac * Math.PI) + (rng() - 0.5) * 0.35)),
+                streamRank: frac * (0.45 + rng() * 0.35),
+                mobility: 0.34 + frac * 0.68 + (rng() - 0.5) * 0.24,
+                curlAmp: (3.2 + rng() * 7.5) * (0.55 + frac * 0.65),
+                curlPhase: frac * Math.PI * 2.0 + rng() * 2.2,
+                shorePull: Math.max(0, 1 - (pt.signedDist ?? wq.signedDist) / 68) * (8.0 + frac * 12.0 * (0.6 + rng() * 0.8)),
                 color: i % 3 === 0 ? palette.dark : pickPaletteTone(palette, rng)
             });
         }
@@ -734,19 +742,18 @@ export function createWaterPlumeSpec(opts, rng = Math.random) {
                 y: lastPt.y,
                 originX: lastPt.x,
                 originY: lastPt.y,
-                r: Math.max(1.8, (lastPt.w || radius) * 1.15),
+                r: Math.max(1.6, (lastPt.w || radius) * (0.95 + rng() * 0.35)),
                 streamRank: 0.55,
-                mobility: 0.95,
-                curlAmp: 5.5 + rng() * 3.8,
-                curlPhase: Math.PI * 2.0 + rng() * 1.2,
-                shorePull: 11.0,
+                mobility: 0.85 + rng() * 0.30,
+                curlAmp: 4.5 + rng() * 5.8,
+                curlPhase: Math.PI * 2.0 + rng() * 1.8,
+                shorePull: 9.0 + rng() * 6.0,
                 color: palette.primary
             });
         }
-        // Short leading confluence lobes that cluster and merge into a soft pool rather than a long thin stripe,
-        // using a deterministic local PRNG so upstream burst particle RNG state is unaffected
-        const slashDirX = Math.cos(angle) * 0.22 + wq.driftX * 0.78 + wq.shoreNormalX * 0.20;
-        const slashDirY = Math.sin(angle) * 0.22 + wq.driftY * 0.78 + wq.shoreNormalY * 0.20;
+        // Leading confluence lobes using a deterministic local PRNG so upstream burst particle RNG state is unaffected
+        const slashDirX = Math.cos(angle) * 0.22 + plumeDriftX * 0.78 + wq.shoreNormalX * 0.20;
+        const slashDirY = Math.sin(angle) * 0.22 + plumeDriftY * 0.78 + wq.shoreNormalY * 0.20;
         const sLen = Math.hypot(slashDirX, slashDirY) || 1;
         const leadUx = slashDirX / sLen;
         const leadUy = slashDirY / sLen;
@@ -760,77 +767,185 @@ export function createWaterPlumeSpec(opts, rng = Math.random) {
         const wakeCount = 3;
         for (let wIdx = 1; wIdx <= wakeCount; wIdx++) {
             const wf = wIdx / wakeCount;
-            const stepDist = wIdx * Math.max(2.6, radius * 1.05);
-            const latSpread = ((wIdx % 2 === 0 ? 1 : -1) * (1 - wf * 0.45) * Math.max(2.0, radius * 0.65));
+            const stepDist = wIdx * Math.max(2.2, radius * (0.75 + wakeRng() * 0.65));
+            const latSpread = ((wIdx % 2 === 0 ? 1 : -1) * (0.4 + wakeRng() * 0.9) * Math.max(1.8, radius * 0.75));
             nodes.push({
                 x: lastPt.x + leadUx * stepDist + perpUx * latSpread,
                 y: lastPt.y + leadUy * stepDist + perpUy * latSpread,
                 originX: lastPt.x,
                 originY: lastPt.y,
-                r: Math.max(1.8, (lastPt.w || radius) * (1.28 - wf * 0.25)),
-                streamRank: 0.55 + wf * 0.30,
-                mobility: 0.78 + wf * 0.38,
-                curlAmp: 4.5 + wf * 4.8 + wakeRng() * 3.0,
-                curlPhase: Math.PI * (1.2 + wf * 1.1) + wakeRng() * 1.2,
-                shorePull: Math.max(0, 1 - (wq.signedDist || 12) / 68) * (12.0 + wf * 8.0),
+                r: Math.max(1.4, (lastPt.w || radius) * (1.15 - wf * 0.42 + (wakeRng() - 0.5) * 0.22)),
+                streamRank: 0.50 + wf * 0.42,
+                mobility: 0.68 + wf * 0.52,
+                curlAmp: 3.8 + wf * 6.2 + wakeRng() * 4.0,
+                curlPhase: Math.PI * (1.0 + wf * 1.3) + wakeRng() * 1.8,
+                shorePull: Math.max(0, 1 - (wq.signedDist || 12) / 68) * (9.0 + wf * 10.0),
                 color: wIdx === wakeCount ? palette.bright : pickPaletteTone(palette, wakeRng)
             });
         }
     } else if (kind === "crater") {
-        const count = 8;
+        const count = 6 + Math.floor(rng() * 4);
         for (let i = 0; i < count; i++) {
-            const frac = i / (count - 1);
-            const lobeA = angle + (frac - 0.5) * Math.PI * 1.1 + (rng() - 0.5) * 0.30;
-            const lobeD = i === 0 ? 0 : radius * (0.28 + rng() * 0.55);
-            const flowLead = frac * radius * 1.10;
+            const frac = i / Math.max(1, count - 1);
+            const lobeA = angle + (frac - 0.5) * Math.PI * 1.25 + (rng() - 0.5) * 0.48;
+            const lobeD = i === 0 ? 0 : radius * (0.22 + rng() * 0.75);
+            const flowLead = frac * radius * (0.75 + rng() * 0.85);
             nodes.push({
-                x: x + Math.cos(lobeA) * lobeD + wq.driftX * flowLead,
-                y: y + Math.sin(lobeA) * lobeD + wq.driftY * flowLead,
+                x: x + Math.cos(lobeA) * lobeD + plumeDriftX * flowLead,
+                y: y + Math.sin(lobeA) * lobeD + plumeDriftY * flowLead,
                 originX: x,
                 originY: y,
-                r: Math.max(2.6, radius * (1.35 - frac * 0.34 + rng() * 0.20)),
-                streamRank: frac * 0.80,
-                mobility: 0.32 + frac * 0.82,
-                curlAmp: 3.8 + frac * 6.0 + rng() * 2.8,
-                curlPhase: i * 1.15 + rng() * 1.2,
-                shorePull: Math.max(0, 1 - (wq.signedDist || 20) / 68) * (12.0 + frac * 8.0),
+                r: Math.max(2.0, radius * (1.32 - frac * 0.52 + rng() * 0.28)),
+                streamRank: frac * (0.65 + rng() * 0.35),
+                mobility: 0.26 + frac * (0.65 + rng() * 0.45),
+                curlAmp: 3.2 + frac * 7.2 + rng() * 3.8,
+                curlPhase: i * 1.25 + rng() * 1.8,
+                shorePull: Math.max(0, 1 - (wq.signedDist || 20) / 68) * (8.0 + frac * 11.0),
                 color: i === 0 ? palette.dark : pickPaletteTone(palette, rng)
             });
         }
     } else {
-        // Droplet / wading step plume: short feeder stretch that quickly groups into a wider diffused pool
-        const nodeCount = 5;
-        const entryStep = Math.max(2.2, radius * 1.05);
-        const entryDirX = Math.cos(angle) * 0.22 + wq.driftX * 0.78 + wq.shoreNormalX * 0.20;
-        const entryDirY = Math.sin(angle) * 0.22 + wq.driftY * 0.78 + wq.shoreNormalY * 0.20;
+        // Droplet / wading step / puddle plume: 4 distinct morphological profiles ("bead", "comma",
+        // "ribbon", "scatter") seeded from both rng() and spatial coordinates so every droplet has a
+        // unique silhouette, node count, curl direction, and spread rather than a uniform tadpole
+        const coordMix = Math.abs(Math.imul(Math.round(x * 19), 73856093) ^ Math.imul(Math.round(y * 19), 19349663));
+        let pSeed = ((Math.floor(rng() * 2147483645) + 1) ^ (coordMix % 2147483645)) % 2147483646;
+        if (pSeed <= 0) pSeed += 2147483645;
+        const pRng = () => {
+            pSeed = (pSeed * 48271) % 2147483647;
+            return (pSeed - 1) / 2147483646;
+        };
+
+        const profRoll = pRng();
+        if (kind === "wade" || smearLen >= 13) {
+            plumeProfile = profRoll < 0.46 ? "ribbon" : (profRoll < 0.76 ? "comma" : "scatter");
+        } else if (kind === "puddle") {
+            plumeProfile = profRoll < 0.54 ? "scatter" : (profRoll < 0.80 ? "comma" : "ribbon");
+        } else if (radius <= 1.45) {
+            plumeProfile = profRoll < 0.52 ? "bead" : (profRoll < 0.82 ? "comma" : "scatter");
+        } else {
+            plumeProfile = profRoll < 0.26
+                ? "bead"
+                : (profRoll < 0.54 ? "comma" : (profRoll < 0.78 ? "ribbon" : "scatter"));
+        }
+
+        const entryBlend = 0.22 + pRng() * 0.42;
+        const entryDirX = Math.cos(angle) * entryBlend + plumeDriftX * (1 - entryBlend) + wq.shoreNormalX * (0.08 + pRng() * 0.24);
+        const entryDirY = Math.sin(angle) * entryBlend + plumeDriftY * (1 - entryBlend) + wq.shoreNormalY * (0.08 + pRng() * 0.24);
         const eLen = Math.hypot(entryDirX, entryDirY) || 1;
         const ux = entryDirX / eLen;
         const uy = entryDirY / eLen;
         const px = -uy;
         const py = ux;
 
-        for (let i = 0; i < nodeCount; i++) {
-            const frac = i / (nodeCount - 1);
-            const lat = i === 0 ? 0 : ((i % 2 === 0 ? 1 : -1) * Math.sin(frac * Math.PI) * Math.max(1.8, radius * 0.65));
-            nodes.push({
-                x: x + ux * (i * entryStep * 0.78) + px * lat,
-                y: y + uy * (i * entryStep * 0.78) + py * lat,
-                originX: x,
-                originY: y,
-                r: Math.max(1.8, radius * (1.36 - frac * 0.24)),
-                streamRank: frac * 0.78,
-                mobility: 0.30 + frac * 0.82,
-                curlAmp: (2.8 + frac * 5.2) * (0.8 + rng() * 0.4),
-                curlPhase: frac * Math.PI * 1.6 + rng() * Math.PI,
-                shorePull: Math.max(0, 1 - (wq.signedDist || 18) / 64) * (11.0 + frac * 8.0),
-                color: i === 0 ? palette.dark : pickPaletteTone(palette, rng)
-            });
+        if (plumeProfile === "bead") {
+            const nodeCount = radius < 1.25 ? 2 : (2 + Math.floor(pRng() * 2));
+            const step = Math.max(0.75, radius * (0.28 + pRng() * 0.42));
+            for (let i = 0; i < nodeCount; i++) {
+                const frac = i / Math.max(1, nodeCount - 1);
+                const lobeAngle = angle + (pRng() - 0.5) * Math.PI * 1.4;
+                const d = i === 0 ? 0 : step * (0.65 + pRng() * 0.75);
+                nodes.push({
+                    x: x + Math.cos(lobeAngle) * d + ux * (frac * step * 0.45),
+                    y: y + Math.sin(lobeAngle) * d + uy * (frac * step * 0.45),
+                    originX: x,
+                    originY: y,
+                    r: Math.max(0.70, radius * (0.82 + pRng() * 0.44 - frac * 0.22)),
+                    streamRank: frac * (0.28 + pRng() * 0.25),
+                    mobility: 0.22 + frac * 0.38 + pRng() * 0.22,
+                    curlAmp: (1.2 + pRng() * 2.8) * (0.6 + frac * 0.5),
+                    curlPhase: pRng() * Math.PI * 2,
+                    shorePull: Math.max(0, 1 - (wq.signedDist || 18) / 64) * (5.5 + frac * 6.0),
+                    color: i === 0 ? pickPaletteTone(palette, pRng) : palette.dark
+                });
+            }
+        } else if (plumeProfile === "comma") {
+            const nodeCount = 3 + Math.floor(pRng() * 3);
+            const curveSign = pRng() < 0.5 ? -1 : 1;
+            const totalTurn = curveSign * (0.65 + pRng() * 1.05);
+            const baseReach = Math.max(radius * 1.8, Math.min(24, (smearLen || radius * 2.8) * (0.55 + pRng() * 0.55)));
+            const baseHeading = Math.atan2(uy, ux) + (pRng() - 0.5) * 0.45;
+            let cx = x;
+            let cy = y;
+            for (let i = 0; i < nodeCount; i++) {
+                const frac = i / Math.max(1, nodeCount - 1);
+                if (i > 0) {
+                    const segLen = (baseReach / Math.max(1, nodeCount - 1)) * (0.72 + pRng() * 0.52);
+                    const theta = baseHeading + totalTurn * Math.pow(frac, 0.85);
+                    cx += Math.cos(theta) * segLen;
+                    cy += Math.sin(theta) * segLen;
+                }
+                const swell = i === 1 ? 1.18 : (1.12 - frac * 0.52);
+                nodes.push({
+                    x: cx,
+                    y: cy,
+                    originX: x,
+                    originY: y,
+                    r: Math.max(0.80, radius * (swell + (pRng() - 0.5) * 0.26)),
+                    streamRank: frac * (0.58 + pRng() * 0.35),
+                    mobility: 0.24 + frac * (0.62 + pRng() * 0.42),
+                    curlAmp: (2.4 + frac * 5.8) * (0.65 + pRng() * 0.70),
+                    curlPhase: frac * Math.PI * 1.6 + pRng() * Math.PI * 2,
+                    shorePull: Math.max(0, 1 - (wq.signedDist || 18) / 64) * (6.5 + frac * 9.5),
+                    color: i === 0 ? palette.dark : pickPaletteTone(palette, pRng)
+                });
+            }
+        } else if (plumeProfile === "ribbon") {
+            const nodeCount = 4 + Math.floor(pRng() * 4);
+            const totalLen = Math.max(radius * 2.5, Math.min(34, (smearLen || radius * 3.8) * (0.68 + pRng() * 0.68)));
+            const waveSign = pRng() < 0.5 ? -1 : 1;
+            const waveFreq = 1.15 + pRng() * 1.25;
+            const waveAmp = Math.max(1.4, radius * (0.55 + pRng() * 0.95));
+            for (let i = 0; i < nodeCount; i++) {
+                const frac = i / Math.max(1, nodeCount - 1);
+                const along = Math.pow(frac, 0.92) * totalLen;
+                const lat = waveSign * Math.sin(frac * Math.PI * waveFreq) * waveAmp + (pRng() - 0.5) * radius * 0.55;
+                const beadMod = 0.74 + 0.42 * Math.sin(frac * Math.PI * 2.2 + pRng() * 2.0);
+                nodes.push({
+                    x: x + ux * along + px * lat,
+                    y: y + uy * along + py * lat,
+                    originX: x,
+                    originY: y,
+                    r: Math.max(0.75, radius * (1.16 - frac * 0.48) * beadMod),
+                    streamRank: frac * (0.72 + pRng() * 0.35),
+                    mobility: 0.20 + frac * (0.75 + pRng() * 0.45),
+                    curlAmp: (2.6 + frac * 6.8) * (0.65 + pRng() * 0.75),
+                    curlPhase: frac * Math.PI * 2.1 + pRng() * Math.PI * 2,
+                    shorePull: Math.max(0, 1 - (wq.signedDist || 18) / 64) * (7.0 + frac * 11.0),
+                    color: i % 2 === 0 ? pickPaletteTone(palette, pRng) : palette.dark
+                });
+            }
+        } else {
+            // "scatter": ragged burst / forked sub-lobes that fan out and drift apart
+            const nodeCount = 3 + Math.floor(pRng() * 4);
+            const baseHeading = Math.atan2(uy, ux);
+            for (let i = 0; i < nodeCount; i++) {
+                const frac = i / Math.max(1, nodeCount - 1);
+                const splayAngle = baseHeading + (pRng() - 0.5) * Math.PI * 1.35;
+                const dist = i === 0
+                    ? radius * (pRng() * 0.35)
+                    : (radius * (0.65 + pRng() * 1.85) + (smearLen || 0) * 0.24 * pRng());
+                nodes.push({
+                    x: x + Math.cos(splayAngle) * dist,
+                    y: y + Math.sin(splayAngle) * dist,
+                    originX: x,
+                    originY: y,
+                    r: Math.max(0.75, radius * (i === 0 ? (0.95 + pRng() * 0.42) : (0.48 + pRng() * 0.68))),
+                    streamRank: frac * (0.55 + pRng() * 0.45),
+                    mobility: 0.24 + pRng() * 0.82,
+                    curlAmp: 2.0 + pRng() * 6.2,
+                    curlPhase: pRng() * Math.PI * 2,
+                    shorePull: Math.max(0, 1 - (wq.signedDist || 18) / 64) * (6.0 + pRng() * 9.5),
+                    color: i === 0 ? palette.dark : pickPaletteTone(palette, pRng)
+                });
+            }
         }
     }
 
     return {
         animKind: "waterPlume",
         plumeKind: kind,
+        plumeProfile,
         isContactPlume: Boolean(isContactPlume),
         zoneId: wq.zoneId ?? wq.zone?.id ?? null,
         archetype: wq.archetype ?? "river",
@@ -839,8 +954,8 @@ export function createWaterPlumeSpec(opts, rng = Math.random) {
         radius,
         palette,
         nodes,
-        driftX: wq.driftX,
-        driftY: wq.driftY,
+        driftX: plumeDriftX,
+        driftY: plumeDriftY,
         shoreNormalX: wq.shoreNormalX,
         shoreNormalY: wq.shoreNormalY,
         downBankTangX: wq.downBankTangX,
@@ -853,7 +968,9 @@ export function createWaterPlumeSpec(opts, rng = Math.random) {
         curlFreq: (0.42 + 0.52 * proportionalSpeed) * (0.85 + rng() * 0.30),
         waveCycles: (0.90 + 1.25 * proportionalSpeed) * (0.85 + rng() * 0.30),
         swashAmp: Math.min(10, (wq.swashSurge || 18) * 0.30),
-        hasImpactRing: radius >= 2.2,
+        hasImpactRing: !isContactPlume && radius >= 2.2 && (kind === "crater" || ((Math.round(Math.abs(x * 7 + y * 13)) % 3) !== 0)),
+        opacityScale: Math.max(0.08, Math.min(1.5, Number(opacityScale) || 1.0)),
+        dispersionScale: Math.max(0.18, Math.min(1.5, Number(dispersionScale) || 1.0)),
         delayMs,
         durationMs: baseDuration
     };
@@ -869,25 +986,31 @@ export function createWaterPlumeSpec(opts, rng = Math.random) {
 export function evaluateWaterPlumeAtProgress(plume, progress) {
     const p = Math.max(0, Math.min(1, Number(progress) || 0));
     const isContact = Boolean(plume.isContactPlume);
+    const opScale = Math.max(0.08, Math.min(1.5, Number(plume.opacityScale ?? 1.0)));
+    const dispScale = Math.max(0.18, Math.min(1.5, Number(plume.dispersionScale ?? 1.0)));
 
-    // Direct water impacts start immediately visible at touchdown (no vanish-to-zero and regrow),
-    // while rivulet-fed contact plumes ramp in smoothly as the trickle enters the water
+    // Direct ballistic water impacts start visible at touchdown (matching the landing airborne droplet),
+    // while wading trail drops, washed-off drops, and rivulet-fed contact plumes tween smoothly up from 0
+    // in both opacity and radius over ~1.5s so they never pop into existence
+    const tweenIn = Math.min(1, p / 0.042);
     const bloomEnv = isContact
-        ? Math.min(1, (p + 0.002) / 0.022)
+        ? Math.pow(tweenIn, 1.15)
         : (0.86 + 0.14 * Math.min(1, p / 0.008));
     const washRemain = p < 0.32
         ? 1.0
         : Math.pow(Math.max(0, 1 - (p - 0.32) / 0.68), 1.48);
-    const alpha = bloomEnv * washRemain;
+    const alpha = bloomEnv * washRemain * opScale;
 
-    // Viscous, steady subsurface advection curve (never shrinks below 1.0x on direct impact)
+    // Tween radius and node spread smoothly up from 0 for wading/washed-off contact plumes
     const driftProgress = Math.pow(p, 0.88);
     const radiusScale = isContact
-        ? (0.84 + 0.16 * bloomEnv) * (1.0 + 1.35 * Math.pow(p, 0.78))
-        : (1.0 + 1.55 * Math.pow(p, 0.78));
-    const spreadEnv = plume.plumeKind === "slice"
-        ? (0.55 + 0.45 * Math.min(1, Math.pow(p / 0.025, 0.70)))
-        : (0.35 + 0.65 * Math.min(1, Math.pow(p / 0.035, 0.65)));
+        ? (Math.pow(tweenIn, 0.72) * (1.0 + 1.35 * dispScale * Math.pow(p, 0.78)))
+        : (1.0 + 1.55 * dispScale * Math.pow(p, 0.78));
+    const spreadEnv = isContact
+        ? Math.pow(tweenIn, 0.78)
+        : (plume.plumeKind === "slice"
+            ? (0.55 + 0.45 * Math.min(1, Math.pow(p / 0.025, 0.70)))
+            : (0.35 + 0.65 * Math.min(1, Math.pow(p / 0.035, 0.65))));
 
     const perpX = -plume.driftY;
     const perpY = plume.driftX;
@@ -928,12 +1051,13 @@ export function evaluateWaterPlumeAtProgress(plume, progress) {
         }
 
         const rScaled = n.r * radiusScale;
+        const haloMult = (1.65 + 0.90 * dispScale) + p * (1.15 * dispScale);
         points.push({
             x: nx,
             y: ny,
             s: sNorm,
             r: rScaled,
-            haloR: rScaled * (2.55 + p * 1.15),
+            haloR: rScaled * haloMult,
             color: n.color ?? plume.palette?.primary ?? 0x7A0912
         });
     }
@@ -1045,16 +1169,16 @@ export function createShoreRunoffSpec(opts, rng = Math.random) {
 
     const durationMs = explicitDuration
         ?? Math.round(SHORE_RUNOFF_DURATION_MS * (0.90 + rng() * 0.25));
-    const creepFrac = 0.045;
+    const creepFrac = 0.036 + rng() * 0.024;
     const arrivalDelayMs = delayMs + Math.round(durationMs * creepFrac);
 
     const primaryEntry = rivulets[0];
     const contactPlume = createWaterPlumeSpec({
         kind: "droplet",
-        x: primaryEntry.entryX + nx * 4.0,
-        y: primaryEntry.entryY + ny * 4.0,
-        radius: Math.max(1.8, radius * 0.72),
-        angle: Math.atan2(ny * 0.38 + waterQuery.driftY * 0.62, nx * 0.38 + waterQuery.driftX * 0.62),
+        x: primaryEntry.entryX + nx * (3.0 + rng() * 3.0),
+        y: primaryEntry.entryY + ny * (3.0 + rng() * 3.0),
+        radius: Math.max(1.4, radius * (0.48 + rng() * 0.45)),
+        angle: Math.atan2(ny * 0.38 + waterQuery.driftY * 0.62, nx * 0.38 + waterQuery.driftX * 0.62) + (rng() - 0.5) * 0.45,
         palette,
         isContactPlume: true,
         waterQuery: {
@@ -1067,7 +1191,7 @@ export function createShoreRunoffSpec(opts, rng = Math.random) {
     const seepageSpec = createShoreSeepageSpec({
         shoreX: primaryEntry.entryX - nx * 2.0,
         shoreY: primaryEntry.entryY - ny * 2.0,
-        radius: Math.max(2.6, radius * 0.88),
+        radius: Math.max(1.5, radius * (0.55 + rng() * 0.85)),
         palette,
         waterQuery,
         delayMs: arrivalDelayMs
@@ -1116,11 +1240,6 @@ export function createShoreRunoffSpec(opts, rng = Math.random) {
  * @returns {Object|null}
  */
 export function createShoreSeepageSpec(opts, parentRng = Math.random) {
-    let subSeed = Math.floor(parentRng() * 2147483646) + 1;
-    const rng = () => {
-        subSeed = (subSeed * 48271) % 2147483647;
-        return (subSeed - 1) / 2147483646;
-    };
     const {
         shoreX,
         shoreY,
@@ -1137,7 +1256,20 @@ export function createShoreSeepageSpec(opts, parentRng = Math.random) {
     if (!waterQuery) return null;
     const sx = typeof shoreX === "number" ? shoreX : (waterQuery.shoreX ?? x ?? 0);
     const sy = typeof shoreY === "number" ? shoreY : (waterQuery.shoreY ?? y ?? 0);
-    const radius = Math.max(2.8, Math.min(11.5, Number(optRadius ?? optR ?? 4.0) || 4.0));
+
+    // Mix shoreline coordinates into the PRNG seed so adjacent points along a shoreline
+    // always produce distinct shape profiles, lengths, widths, and curl directions
+    const coordHash = Math.abs(Math.imul(Math.round(sx * 13), 73856093) ^ Math.imul(Math.round(sy * 13), 19349663));
+    let subSeed = ((Math.floor(parentRng() * 2147483645) + 1) ^ (coordHash % 2147483645)) % 2147483646;
+    if (subSeed <= 0) subSeed += 2147483645;
+    const rng = () => {
+        subSeed = (subSeed * 48271) % 2147483647;
+        return (subSeed - 1) / 2147483646;
+    };
+
+    const rawRadius = Number(optRadius ?? optR ?? 3.4) || 3.4;
+    const sizeVariance = 0.58 + Math.pow(rng(), 1.15) * 1.12;
+    const radius = Math.max(1.5, Math.min(11.5, rawRadius * sizeVariance));
 
     const nx = waterQuery.shoreNormalX ?? 1;
     const ny = waterQuery.shoreNormalY ?? 0;
@@ -1148,23 +1280,105 @@ export function createShoreSeepageSpec(opts, parentRng = Math.random) {
     const rawSpeed = Math.max(0.08, Math.min(2.2, Number(waterQuery.speed || 0.65)));
     const proportionalSpeed = 0.14 + 0.86 * rawSpeed;
 
-    // Short feeder reach into an amalgamated pool and slow, viscous cycle period (~24s–48s per cycle)
-    const reachPx = (22 + proportionalSpeed * 24) * (0.90 + rng() * 0.20);
-    const cycleDurationMs = Math.round((28000 / Math.max(0.28, Math.pow(proportionalSpeed, 0.68))) * (0.92 + rng() * 0.16));
+    // Pick one of 4 organic shoreline seepage archetypes so neighboring trails never look rubber-stamped
+    const profileRoll = rng();
+    const profileKind = profileRoll < 0.28
+        ? "tendril"
+        : (profileRoll < 0.54 ? "forked" : (profileRoll < 0.80 ? "billow" : "littoral"));
+
+    let reachMult = 1.0;
+    let offshoreMult = 1.0;
+    let spreadMult = 1.0;
+    if (profileKind === "tendril") {
+        reachMult = 1.38 + rng() * 0.85;
+        offshoreMult = 0.78 + rng() * 0.52;
+        spreadMult = 0.52 + rng() * 0.38;
+    } else if (profileKind === "forked") {
+        reachMult = 0.92 + rng() * 0.72;
+        offshoreMult = 0.88 + rng() * 0.68;
+        spreadMult = 1.30 + rng() * 0.65;
+    } else if (profileKind === "billow") {
+        reachMult = 0.76 + rng() * 0.68;
+        offshoreMult = 1.10 + rng() * 0.75;
+        spreadMult = 1.12 + rng() * 0.55;
+    } else {
+        // "littoral": hugs the shoreline bank with a wide lateral smear and shorter downstream tail
+        reachMult = 0.56 + rng() * 0.44;
+        offshoreMult = 0.62 + rng() * 0.38;
+        spreadMult = 1.50 + rng() * 0.70;
+    }
+
+    const volumeReachScale = 0.74 + Math.min(1.45, radius / 3.4) * 0.44;
+    const reachPx = Math.max(19, (20 + proportionalSpeed * 26) * reachMult * volumeReachScale);
+    const offshoreReachPx = Math.max(13.5, (11.5 + radius * 1.45) * offshoreMult);
+    const cycleDurationMs = Math.round((26000 / Math.max(0.28, Math.pow(proportionalSpeed, 0.68))) * (0.76 + rng() * 0.48));
+    const bankX = sx - nx * 2.0;
+    const bankY = sy - ny * 2.0;
+
+    // Irregular shoreline meniscus blotches along the bank (replaces the uniform 3-dot neck pattern)
+    const meniscusLobeCount = 3 + Math.floor(rng() * 3);
+    const meniscusLobes = [];
+    const bankSpan = radius * (1.25 + spreadMult * 0.75);
+    for (let m = 0; m < meniscusLobeCount; m++) {
+        const mf = meniscusLobeCount > 1 ? (m / (meniscusLobeCount - 1)) - 0.5 : 0;
+        meniscusLobes.push({
+            originX: sx,
+            originY: sy,
+            tangOffset: mf * bankSpan * 1.85 + (rng() - 0.5) * radius * 0.65,
+            outOffset: (0.4 + rng() * 1.1) * radius * 0.55,
+            rScale: (0.52 + rng() * 0.78) * (1.0 - Math.abs(mf) * 0.28),
+            aspect: 1.15 + rng() * 0.65,
+            birthOffsetMs: 0
+        });
+    }
 
     const wisps = [];
     const wispCount = 4;
+    // Randomize which wisp is the dominant long tendril vs shorter secondary tongues
+    const dominantIdx = Math.floor(rng() * wispCount);
+    const seepageSkew = (rng() - 0.5) * 8.5 * spreadMult;
     for (let i = 0; i < wispCount; i++) {
-        const tangOffset = (i - 1.5) * Math.min(6.5, radius * 0.82) + (rng() - 0.5) * 2.4;
+        const normIdx = (i - 1.5);
+        const tangOffset = normIdx * Math.min(8.5, radius * 0.78 * spreadMult) + (rng() - 0.5) * 3.2;
+        const isDominant = i === dominantIdx;
+        // Instead of collapsing all wisps to latOffset = 0 (which made every trail a symmetrical bottle),
+        // let wisps diverge, fork, or skew asymmetrically into the current
+        const endTangOffset = profileKind === "forked"
+            ? (normIdx * radius * (1.6 + rng() * 1.2) + seepageSkew)
+            : (seepageSkew + (rng() - 0.5) * radius * 2.2 * spreadMult);
         wisps.push({
-            phaseOffset: i / wispCount,
+            originBankX: bankX,
+            originBankY: bankY,
+            birthOffsetMs: 0,
+            phaseOffset: (i / wispCount + rng() * 0.18) % 1.0,
             tangOffset,
-            reachScale: 0.86 + (i === 1 || i === 2 ? 0.22 : 0.06) + rng() * 0.14,
-            curlAmp: 2.2 + rng() * 3.0,
-            curlSign: i % 2 === 0 ? 1 : -1,
+            endTangOffset,
+            reachScale: isDominant
+                ? (1.18 + rng() * 0.42)
+                : (0.64 + rng() * 0.52),
+            offshoreScale: 0.78 + rng() * 0.58,
+            curlAmp: (2.4 + rng() * 5.2) * (profileKind === "tendril" ? 1.25 : 1.0),
+            meanderFreq: 1.15 + rng() * 1.25,
+            curlSign: (i % 2 === 0 ? 1 : -1) * (rng() < 0.25 ? -1 : 1),
             seedPhase: rng() * Math.PI * 2,
-            widthScale: 0.90 + (i === 1 ? 0.24 : 0.12),
+            widthScale: isDominant ? (0.95 + rng() * 0.38) : (0.58 + rng() * 0.46),
             color: i === 0 ? palette.dark : pickPaletteTone(palette, rng)
+        });
+    }
+
+    // Irregular, asymmetrically scattered eddy lobes that taper downstream (replaces the 3-circle bowling-pin bulb)
+    const poolLobeCount = 3 + Math.floor(rng() * 3);
+    const poolLobes = [];
+    for (let i = 0; i < poolLobeCount; i++) {
+        const pf = 0.22 + (i / Math.max(1, poolLobeCount - 1)) * (0.42 + rng() * 0.22);
+        // Taper radius as pf increases so the cloud is broadest near the bank/mid-eddy and narrows downstream
+        const taper = 1.0 - (pf - 0.22) * 0.62;
+        poolLobes.push({
+            frac: pf,
+            latOffset: seepageSkew * pf + (rng() - 0.5) * radius * 2.4 * spreadMult,
+            offshoreScale: 0.68 + rng() * 0.64,
+            rScale: Math.max(1.15, (1.85 + rng() * 1.15) * taper),
+            phaseOffset: rng() * Math.PI * 2
         });
     }
 
@@ -1173,11 +1387,12 @@ export function createShoreSeepageSpec(opts, parentRng = Math.random) {
     return {
         animKind: "shoreSeepage",
         isTokenLeak: false,
+        profileKind,
         zoneId: waterQuery.zoneId ?? waterQuery.zone?.id ?? null,
         shoreX: sx,
         shoreY: sy,
-        bankX: sx - nx * 2.0,
-        bankY: sy - ny * 2.0,
+        bankX,
+        bankY,
         signedDist: 6,
         radius,
         palette,
@@ -1189,8 +1404,14 @@ export function createShoreSeepageSpec(opts, parentRng = Math.random) {
         driftY,
         speed: rawSpeed,
         reachPx,
+        offshoreReachPx,
+        spreadMult,
         cycleDurationMs,
+        meniscusLobes,
+        poolLobes,
         wisps,
+        confluencePullX: 0,
+        confluencePullY: 0,
         delayMs,
         durationMs
     };
@@ -1208,11 +1429,6 @@ export function createShoreSeepageSpec(opts, parentRng = Math.random) {
  * @returns {Object|null}
  */
 export function createTokenWaterLeakSpec(opts, parentRng = Math.random) {
-    let subSeed = Math.floor(parentRng() * 2147483646) + 1;
-    const rng = () => {
-        subSeed = (subSeed * 48271) % 2147483647;
-        return (subSeed - 1) / 2147483646;
-    };
     const {
         tokenId = null,
         x = 0,
@@ -1226,9 +1442,17 @@ export function createTokenWaterLeakSpec(opts, parentRng = Math.random) {
     } = opts;
 
     if (!waterQuery) return null;
+    const coordHash = Math.abs(Math.imul(Math.round(x * 11), 73856093) ^ Math.imul(Math.round(y * 11), 19349663));
+    let subSeed = ((Math.floor(parentRng() * 2147483645) + 1) ^ (coordHash % 2147483645)) % 2147483646;
+    if (subSeed <= 0) subSeed += 2147483645;
+    const rng = () => {
+        subSeed = (subSeed * 48271) % 2147483647;
+        return (subSeed - 1) / 2147483646;
+    };
+
     const sev = Math.max(0.12, Math.min(1.0, Number(damageSeverity) || 0.35));
     const tokR = Math.max(16, Number(tokenRadius) || 36);
-    const radius = Math.max(2.6, Math.min(11.5, (tokR * 0.115) * (0.55 + 0.95 * sev)));
+    const radius = Math.max(2.2, Math.min(11.5, (tokR * 0.115) * (0.55 + 0.95 * sev)));
 
     const nx = waterQuery.shoreNormalX ?? 1;
     const ny = waterQuery.shoreNormalY ?? 0;
@@ -1239,24 +1463,42 @@ export function createTokenWaterLeakSpec(opts, parentRng = Math.random) {
     const rawSpeed = Math.max(0.08, Math.min(2.2, Number(waterQuery.speed || 0.65)));
     const proportionalSpeed = 0.14 + 0.86 * rawSpeed;
 
-    const reachPx = (16 + 28 * sev) * (0.75 + 0.45 * proportionalSpeed) * (0.92 + rng() * 0.16);
-    const cycleDurationMs = Math.round((26000 / Math.max(0.28, Math.pow(proportionalSpeed, 0.68))) * (0.92 + rng() * 0.16));
+    const reachPx = (16 + 28 * sev) * (0.75 + 0.45 * proportionalSpeed) * (0.85 + rng() * 0.38);
+    const cycleDurationMs = Math.round((26000 / Math.max(0.28, Math.pow(proportionalSpeed, 0.68))) * (0.84 + rng() * 0.32));
 
     const wispCount = Math.max(2, Math.min(5, Math.round(2 + sev * 3)));
     const wisps = [];
-    const lateralSpan = tokR * (0.28 + 0.24 * sev);
+    const lateralSpan = tokR * (0.24 + 0.22 * sev);
+    const leakSkew = (rng() - 0.5) * radius * 2.2;
     for (let i = 0; i < wispCount; i++) {
         const normIdx = wispCount > 1 ? (i / (wispCount - 1)) - 0.5 : 0;
-        const tangOffset = normIdx * lateralSpan * 2 + (rng() - 0.5) * 3.0;
+        const tangOffset = normIdx * lateralSpan * 2 + (rng() - 0.5) * 3.2;
+        const endTangOffset = leakSkew + normIdx * lateralSpan * (1.2 + rng() * 1.4) + (rng() - 0.5) * 5.0;
         wisps.push({
-            phaseOffset: i / wispCount,
+            phaseOffset: (i / wispCount + rng() * 0.16) % 1.0,
             tangOffset,
-            reachScale: 0.84 + (1 - Math.abs(normIdx)) * 0.26 + rng() * 0.12,
-            curlAmp: 2.0 + rng() * 2.8,
+            endTangOffset,
+            reachScale: 0.68 + rng() * 0.68,
+            curlAmp: 2.2 + rng() * 4.2,
+            meanderFreq: 1.15 + rng() * 1.15,
             curlSign: i % 2 === 0 ? 1 : -1,
             seedPhase: rng() * Math.PI * 2,
-            widthScale: 0.88 + (1 - Math.abs(normIdx)) * 0.24,
+            widthScale: 0.72 + (1 - Math.abs(normIdx)) * 0.38 + (rng() - 0.5) * 0.18,
             color: i === 0 ? palette.dark : pickPaletteTone(palette, rng)
+        });
+    }
+
+    const poolLobes = [];
+    const poolLobeCount = 3 + Math.floor(rng() * 2);
+    for (let i = 0; i < poolLobeCount; i++) {
+        const pf = 0.20 + (i / Math.max(1, poolLobeCount - 1)) * (0.45 + rng() * 0.18);
+        const taper = 1.0 - (pf - 0.20) * 0.58;
+        poolLobes.push({
+            frac: pf,
+            latOffset: leakSkew * pf + (rng() - 0.5) * radius * 2.2,
+            offshoreScale: 0.8 + rng() * 0.4,
+            rScale: Math.max(1.15, (1.85 + rng() * 0.95) * taper),
+            phaseOffset: rng() * Math.PI * 2
         });
     }
 
@@ -1265,6 +1507,7 @@ export function createTokenWaterLeakSpec(opts, parentRng = Math.random) {
     return {
         animKind: "shoreSeepage",
         isTokenLeak: true,
+        detached: false,
         tokenId,
         zoneId: waterQuery.zoneId ?? waterQuery.zone?.id ?? null,
         x,
@@ -1288,6 +1531,7 @@ export function createTokenWaterLeakSpec(opts, parentRng = Math.random) {
         speed: rawSpeed,
         reachPx,
         cycleDurationMs,
+        poolLobes,
         wisps,
         delayMs,
         durationMs
@@ -1331,75 +1575,118 @@ export function evaluateShoreSeepageAtProgress(seepage, progress, elapsedMs) {
     const breath = 0.92 + 0.08 * Math.sin((tMs / Math.max(6000, cycleMs * 0.45)) * Math.PI * 2);
 
     const anchorX = isTokenLeak
-        ? ((seepage.x ?? seepage.shoreX) + dx * ((seepage.tokenRadius || 36) * 0.62))
+        ? ((seepage.x ?? seepage.shoreX) + dx * ((seepage.tokenRadius || 36) * 0.36))
         : (seepage.shoreX + nx * 2.5 + dx * (seepage.radius * 0.45));
     const anchorY = isTokenLeak
-        ? ((seepage.y ?? seepage.shoreY) + dy * ((seepage.tokenRadius || 36) * 0.62))
+        ? ((seepage.y ?? seepage.shoreY) + dy * ((seepage.tokenRadius || 36) * 0.36))
         : (seepage.shoreY + ny * 2.5 + dy * (seepage.radius * 0.45));
 
+    // Evaluate irregular shoreline meniscus blotches (including any grafted lobes from merged trickles)
+    const evaluatedMeniscusLobes = [];
+    if (Array.isArray(seepage.meniscusLobes) && seepage.meniscusLobes.length > 0 && !isTokenLeak) {
+        for (let m = 0; m < seepage.meniscusLobes.length; m++) {
+            const ml = seepage.meniscusLobes[m];
+            const localElapsed = Math.max(0, tMs - (ml.birthOffsetMs || 0));
+            const localRamp = ml.birthOffsetMs > 0 ? Math.min(1, localElapsed / 2200) : rampIn;
+            if (localRamp <= 0.005) continue;
+            const localEnv = localRamp * lateFade * fadeMult;
+            const ox = typeof ml.originX === "number" ? ml.originX : seepage.shoreX;
+            const oy = typeof ml.originY === "number" ? ml.originY : seepage.shoreY;
+            const outStep = ml.outOffset ?? (seepage.radius * 0.45);
+            const tangStep = ml.tangOffset || 0;
+            const baseR = Math.max(1.1, seepage.radius * (ml.rScale || 0.85) * breath);
+            evaluatedMeniscusLobes.push({
+                x: ox + nx * 2.2 + tx * tangStep + dx * outStep,
+                y: oy + ny * 2.2 + ty * tangStep + dy * outStep,
+                r: baseR,
+                haloR: baseR * (ml.aspect || 1.45) * 1.35,
+                coreAlpha: 0.38 * localEnv,
+                haloAlpha: 0.20 * localEnv
+            });
+        }
+    }
+
+    const sizeRamp = Math.pow(rampIn, 0.68);
     // Orient meniscus cushion from the bank or token rim outward along the water drift direction
     const meniscus = {
         x: anchorX,
         y: anchorY,
-        rx: seepage.radius * (isTokenLeak ? (2.15 + 0.65 * sev) : 1.95) * breath,
-        ry: seepage.radius * (isTokenLeak ? (1.25 + 0.45 * sev) : 1.08) * breath,
+        rx: seepage.radius * (isTokenLeak ? (2.15 + 0.65 * sev) : 1.95) * breath * sizeRamp,
+        ry: seepage.radius * (isTokenLeak ? (1.25 + 0.45 * sev) : 1.08) * breath * sizeRamp,
         angle: Math.atan2(dy, dx),
-        coreAlpha: 0.42 * envelope,
-        haloAlpha: 0.22 * envelope
+        coreAlpha: 0.40 * envelope,
+        haloAlpha: 0.20 * envelope,
+        lobes: evaluatedMeniscusLobes
     };
 
     const evaluatedWisps = [];
     const wisps = seepage.wisps || [];
     const spineSteps = 14;
-    const reachRamp = isTokenLeak ? 1.0 : (0.28 + 0.72 * Math.pow(rampIn, 0.72));
+    const reachRamp = Math.pow(rampIn, 0.72);
     const baseReach = (seepage.reachPx || 38) * reachRamp;
+    const baseOffshoreReach = (seepage.offshoreReachPx || (13.0 + seepage.radius * 1.35)) * reachRamp;
+    const pullX = seepage.confluencePullX || 0;
+    const pullY = seepage.confluencePullY || 0;
 
     for (let wIdx = 0; wIdx < wisps.length; wIdx++) {
         const w = wisps[wIdx];
+        const wispElapsed = Math.max(0, tMs - (w.birthOffsetMs || 0));
+        const wispRamp = (w.birthOffsetMs || 0) > 0 ? Math.min(1, wispElapsed / 2200) : rampIn;
+        if (wispRamp <= 0.004) continue;
+        const wispEnv = wispRamp * lateFade * severityAlphaScale * fadeMult;
+
         const tau = ((tMs / cycleMs) + (w.phaseOffset || 0)) % 1.0;
         const cyclePulse = Math.sin(tau * Math.PI);
-        const wispAlpha = (0.54 + 0.46 * Math.pow(cyclePulse, 0.70)) * envelope;
+        const wispAlpha = (0.52 + 0.48 * Math.pow(cyclePulse, 0.70)) * wispEnv;
 
-        // Short steady reach with gentle breathing so tributaries converge into a compact pool
-        const wispReach = baseReach * (w.reachScale || 1.0) * (0.84 + 0.16 * cyclePulse);
-        const baseR = Math.max(1.6, seepage.radius * 0.58 * (w.widthScale || 1.0));
+        const localReachRamp = Math.pow(wispRamp, 0.72);
+        const localSizeRamp = Math.pow(wispRamp, 0.68);
+        const wispReach = (seepage.reachPx || 38) * localReachRamp * (w.reachScale || 1.0) * (0.84 + 0.16 * cyclePulse);
+        const wispOffshore = baseOffshoreReach * (w.offshoreScale || 1.0) * (0.88 + 0.12 * cyclePulse);
+        const baseR = Math.max(0.25, seepage.radius * 0.54 * (w.widthScale || 1.0) * localSizeRamp);
+        const wBankX = typeof w.originBankX === "number" ? w.originBankX : seepage.bankX;
+        const wBankY = typeof w.originBankY === "number" ? w.originBankY : seepage.bankY;
 
         const pts = [];
         for (let sIdx = 0; sIdx < spineSteps; sIdx++) {
             const s = sIdx / (spineSteps - 1);
-            // Tributaries start separated at the bank/rim (s = 0) and converge inward into a shared
-            // confluence by s ≈ 0.45 (~10–16px out) so they merge into a single amalgamated pool
-            const convergence = Math.pow(Math.max(0, 1 - s * 1.65), 1.45);
-            const latOffset = (w.tangOffset || 0) * convergence;
+            // Interpolate from bank tangOffset (s = 0) toward divergent/skewed endTangOffset (s = 1)
+            // so tendrils fan, fork, or curve organically instead of pinching into a uniform bottle
+            const startBlend = Math.pow(Math.max(0, 1 - s * 1.35), 1.35);
+            const endLat = w.endTangOffset ?? 0;
+            const latOffset = (w.tangOffset || 0) * startBlend + endLat * Math.pow(s, 0.85) * (1 - startBlend * 0.5);
 
-            const curl = Math.sin(s * Math.PI * 1.65 - tau * Math.PI * 2 + (w.seedPhase || 0))
-                * (w.curlAmp || 2.5)
+            const mFreq = w.meanderFreq || 1.65;
+            const curl = Math.sin(s * Math.PI * mFreq - tau * Math.PI * 2 + (w.seedPhase || 0))
+                * (w.curlAmp || 3.2)
                 * (w.curlSign || 1)
-                * Math.pow(s, 0.75)
-                * (1 - s * 0.42);
+                * Math.pow(s, 0.72);
+
+            // Neighboring seepages gently attract each other's mid/far wakes so adjacent trails link up
+            const confluenceWeight = Math.pow(s, 1.15) * (1 - s * 0.25);
 
             let px;
             let py;
             if (isTokenLeak) {
-                const rimOriginX = (seepage.x ?? seepage.shoreX) + dx * ((seepage.tokenRadius || 36) * 0.60) + perpX * latOffset;
-                const rimOriginY = (seepage.y ?? seepage.shoreY) + dy * ((seepage.tokenRadius || 36) * 0.60) + perpY * latOffset;
-                const downstream = (2.8 + Math.pow(s, 0.82) * wispReach) * (0.88 + 0.12 * cyclePulse);
-                px = rimOriginX + dx * downstream + perpX * curl;
-                py = rimOriginY + dy * downstream + perpY * curl;
+                const rimOriginX = (seepage.x ?? seepage.shoreX) + dx * ((seepage.tokenRadius || 36) * 0.34) + perpX * latOffset;
+                const rimOriginY = (seepage.y ?? seepage.shoreY) + dy * ((seepage.tokenRadius || 36) * 0.34) + perpY * latOffset;
+                const downstream = (2.4 + Math.pow(s, 0.82) * wispReach) * (0.88 + 0.12 * cyclePulse);
+                px = rimOriginX + dx * downstream + perpX * curl + pullX * confluenceWeight;
+                py = rimOriginY + dy * downstream + perpY * curl + pullY * confluenceWeight;
             } else {
-                const originX = seepage.bankX + tx * latOffset;
-                const originY = seepage.bankY + ty * latOffset;
-                const offshore = (3.0 + Math.pow(s, 0.65) * (13.0 + seepage.radius * 1.35)) * (0.88 + 0.12 * cyclePulse);
+                const originX = wBankX + tx * latOffset;
+                const originY = wBankY + ty * latOffset;
+                const offshore = 3.0 + Math.pow(s, 0.65) * wispOffshore;
                 const downstream = Math.pow(s, 0.85) * wispReach;
-                px = originX + nx * offshore + dx * downstream + perpX * curl;
-                py = originY + ny * offshore + dy * downstream + perpY * curl;
+                px = originX + nx * offshore + dx * downstream + perpX * curl + pullX * confluenceWeight;
+                py = originY + ny * offshore + dy * downstream + perpY * curl + pullY * confluenceWeight;
             }
 
-            // Sharp tributary core fades out early (by s ≈ 0.48) while the soft halo widens into the amalgamated pool
+            // Sharp tributary core fades out by s ≈ 0.48 while the diffused halo widens and tapers out
             const dispersionFade = Math.pow(Math.max(0, 1 - s), 1.15);
             const coreFade = Math.pow(Math.max(0, 1 - s / 0.48), 1.65);
-            const coreR = Math.max(0.65, baseR * (1.0 - s * 0.52));
-            const haloR = baseR * (2.10 + Math.pow(s, 0.72) * 4.40);
+            const coreR = Math.max(0.55, baseR * (1.0 - s * 0.56));
+            const haloR = baseR * (1.85 + Math.pow(s, 0.72) * 3.85);
 
             const ptAlpha = wispAlpha * dispersionFade;
             pts.push({
@@ -1409,8 +1696,8 @@ export function evaluateShoreSeepageAtProgress(seepage, progress, elapsedMs) {
                 coreR,
                 haloR,
                 alpha: ptAlpha,
-                coreAlpha: ptAlpha * 0.56 * coreFade,
-                haloAlpha: ptAlpha * 0.20 * (0.65 + 0.50 * Math.sin(s * Math.PI))
+                coreAlpha: ptAlpha * 0.54 * coreFade,
+                haloAlpha: ptAlpha * 0.19 * (0.68 + 0.42 * Math.sin(s * Math.PI))
             });
         }
 
@@ -1421,32 +1708,40 @@ export function evaluateShoreSeepageAtProgress(seepage, progress, elapsedMs) {
         });
     }
 
-    // Broad, faded amalgamated subsurface pool where the short tributary stretches converge and disperse
+    // Irregular, asymmetrically scattered subsurface eddy lobes (broadest near the bank/mid-eddy, tapering downstream)
     const amalgamatedPool = [];
-    const poolFracs = [0.34, 0.54, 0.74];
-    for (let i = 0; i < poolFracs.length; i++) {
-        const pf = poolFracs[i];
-        const poolSlide = 0.90 + 0.10 * Math.sin((tMs / cycleMs) * Math.PI * 2 - i * 0.9);
-        const sway = Math.sin((tMs / cycleMs) * Math.PI * 2 + i * 1.4) * seepage.radius * 0.45;
+    const poolSpecs = Array.isArray(seepage.poolLobes) && seepage.poolLobes.length >= 3
+        ? seepage.poolLobes
+        : [
+            { frac: 0.28, latOffset: 0, offshoreScale: 0.9, rScale: 2.35, phaseOffset: 0 },
+            { frac: 0.48, latOffset: seepage.radius * 0.4, offshoreScale: 1.0, rScale: 2.05, phaseOffset: 1.2 },
+            { frac: 0.68, latOffset: -seepage.radius * 0.35, offshoreScale: 0.95, rScale: 1.65, phaseOffset: 2.4 }
+        ];
+    for (let i = 0; i < poolSpecs.length; i++) {
+        const ps = poolSpecs[i];
+        const pf = ps.frac;
+        const poolSlide = 0.88 + 0.12 * Math.sin((tMs / cycleMs) * Math.PI * 2 - (ps.phaseOffset || i * 0.9));
+        const sway = Math.sin((tMs / cycleMs) * Math.PI * 2 + (ps.phaseOffset || i * 1.4)) * seepage.radius * 0.55 + (ps.latOffset || 0);
+        const confluenceShift = Math.pow(pf, 1.05);
         let poolX;
         let poolY;
         if (isTokenLeak) {
-            const dist = ((seepage.tokenRadius || 36) * 0.65) + Math.pow(pf, 0.82) * baseReach * poolSlide;
-            poolX = (seepage.x ?? seepage.shoreX) + dx * dist + perpX * sway;
-            poolY = (seepage.y ?? seepage.shoreY) + dy * dist + perpY * sway;
+            const dist = ((seepage.tokenRadius || 36) * 0.38) + Math.pow(pf, 0.82) * baseReach * poolSlide;
+            poolX = (seepage.x ?? seepage.shoreX) + dx * dist + perpX * sway + pullX * confluenceShift;
+            poolY = (seepage.y ?? seepage.shoreY) + dy * dist + perpY * sway + pullY * confluenceShift;
         } else {
-            const offshore = (3.0 + Math.pow(pf, 0.65) * (13.0 + seepage.radius * 1.35)) * poolSlide;
+            const offshore = (3.0 + Math.pow(pf, 0.65) * baseOffshoreReach * (ps.offshoreScale || 1.0)) * poolSlide;
             const downstream = Math.pow(pf, 0.85) * baseReach * poolSlide;
-            poolX = seepage.bankX + nx * offshore + dx * downstream + perpX * sway;
-            poolY = seepage.bankY + ny * offshore + dy * downstream + perpY * sway;
+            poolX = seepage.bankX + nx * offshore + dx * downstream + perpX * sway + pullX * confluenceShift;
+            poolY = seepage.bankY + ny * offshore + dy * downstream + perpY * sway + pullY * confluenceShift;
         }
-        const fade = Math.pow(1 - pf * 0.78, 1.25);
+        const fade = Math.pow(Math.max(0.08, 1 - pf * 0.82), 1.30);
         amalgamatedPool.push({
             x: poolX,
             y: poolY,
-            r: seepage.radius * (2.65 + i * 0.75) * breath,
-            coreAlpha: 0.13 * envelope * fade,
-            haloAlpha: 0.085 * envelope * fade
+            r: seepage.radius * (ps.rScale || 2.1) * breath * sizeRamp,
+            coreAlpha: 0.12 * envelope * fade,
+            haloAlpha: 0.08 * envelope * fade
         });
     }
 
@@ -1456,4 +1751,119 @@ export function evaluateShoreSeepageAtProgress(seepage, progress, elapsedMs) {
         amalgamatedPool,
         wisps: evaluatedWisps
     };
+}
+
+/**
+ * Compute mutual wake attraction vectors (`confluencePullX`, `confluencePullY`) and littoral/downstream
+ * linking bridges between neighboring active shoreline seepages so adjacent blood trails merge into
+ * a continuous, interconnected shoreline wash rather than sitting in isolated parallel lanes.
+ *
+ * @param {Array<Object>} seepages
+ * @returns {Array<{shoreNodes: Array<{x: number, y: number, r: number, alpha: number}>, wakeLobes: Array<{x: number, y: number, r: number, coreAlpha: number, haloAlpha: number}>, palette: Object}>}
+ */
+export function evaluateShoreSeepageLinks(seepages) {
+    if (!Array.isArray(seepages) || seepages.length < 2) {
+        if (Array.isArray(seepages) && seepages.length === 1 && seepages[0]) {
+            seepages[0].confluencePullX = 0;
+            seepages[0].confluencePullY = 0;
+        }
+        return [];
+    }
+
+    for (let i = 0; i < seepages.length; i++) {
+        const sp = seepages[i];
+        if (sp) {
+            sp.confluencePullX = 0;
+            sp.confluencePullY = 0;
+        }
+    }
+
+    const links = [];
+    const maxLinkDist = 118;
+
+    for (let i = 0; i < seepages.length; i++) {
+        const a = seepages[i];
+        if (!a || a.isTokenLeak || (a.currentProgress ?? 0) <= 0 || (a.currentProgress ?? 0) >= 1) continue;
+        const envA = Math.min(1, (a.elapsedMs ?? 2200) / 2200) * Math.max(0, Math.min(1, a.fadeMultiplier ?? 1));
+        if (envA <= 0.02) continue;
+
+        for (let j = i + 1; j < seepages.length; j++) {
+            const b = seepages[j];
+            if (!b || b.isTokenLeak || (b.currentProgress ?? 0) <= 0 || (b.currentProgress ?? 0) >= 1) continue;
+            if (a.zoneId && b.zoneId && a.zoneId !== b.zoneId) continue;
+
+            const dxShore = b.shoreX - a.shoreX;
+            const dyShore = b.shoreY - a.shoreY;
+            const dist = Math.hypot(dxShore, dyShore);
+            if (dist < 4 || dist > maxLinkDist) continue;
+
+            const envB = Math.min(1, (b.elapsedMs ?? 2200) / 2200) * Math.max(0, Math.min(1, b.fadeMultiplier ?? 1));
+            if (envB <= 0.02) continue;
+
+            const prox = Math.pow(1 - dist / maxLinkDist, 1.15);
+            const sharedEnv = Math.min(envA, envB) * prox;
+            if (sharedEnv <= 0.02) continue;
+
+            // Pull each seepage's downstream wake toward its neighbor so adjacent trails curve into a shared eddy
+            const pullStrength = Math.min(18, dist * 0.24 * prox);
+            const ux = dxShore / dist;
+            const uy = dyShore / dist;
+            a.confluencePullX = (a.confluencePullX || 0) + ux * pullStrength;
+            a.confluencePullY = (a.confluencePullY || 0) + uy * pullStrength;
+            b.confluencePullX = (b.confluencePullX || 0) - ux * pullStrength;
+            b.confluencePullY = (b.confluencePullY || 0) - uy * pullStrength;
+
+            const nx = (a.shoreNormalX ?? 1) * 0.5 + (b.shoreNormalX ?? 1) * 0.5;
+            const ny = (a.shoreNormalY ?? 0) * 0.5 + (b.shoreNormalY ?? 0) * 0.5;
+            const driftX = (a.driftX ?? 1) * 0.5 + (b.driftX ?? 1) * 0.5;
+            const driftY = (a.driftY ?? 0) * 0.5 + (b.driftY ?? 0) * 0.5;
+            const avgR = ((a.radius || 3.2) + (b.radius || 3.2)) * 0.5;
+            const avgReach = ((a.reachPx || 32) + (b.reachPx || 32)) * 0.5;
+            const avgOffshore = ((a.offshoreReachPx || 16) + (b.offshoreReachPx || 16)) * 0.5;
+
+            // 1. Littoral shoreline ribbon nodes connecting A and B along the water's edge
+            const shoreNodes = [];
+            const steps = Math.max(2, Math.min(5, Math.round(dist / 22)));
+            for (let s = 1; s < steps; s++) {
+                const t = s / steps;
+                const arch = Math.sin(t * Math.PI);
+                const waveMeander = Math.sin(t * Math.PI * 2 + (a.shoreX + b.shoreY) * 0.05) * 2.2;
+                const sx = a.shoreX + dxShore * t + nx * (2.2 + arch * avgR * 0.45 + waveMeander) + driftX * (arch * avgR * 0.35);
+                const sy = a.shoreY + dyShore * t + ny * (2.2 + arch * avgR * 0.45 + waveMeander) + driftY * (arch * avgR * 0.35);
+                const rNode = Math.max(1.2, avgR * (0.48 + 0.38 * arch));
+                shoreNodes.push({
+                    x: sx,
+                    y: sy,
+                    r: rNode,
+                    alpha: sharedEnv * (0.28 + 0.18 * arch)
+                });
+            }
+
+            // 2. Shared downstream confluence cloud lobes bridging the gap between A's and B's wakes
+            const midBankX = (a.bankX + b.bankX) * 0.5;
+            const midBankY = (a.bankY + b.bankY) * 0.5;
+            const wakeLobes = [];
+            for (const wf of [0.24, 0.46]) {
+                const wx = midBankX + nx * (2.8 + Math.pow(wf, 0.65) * avgOffshore * 0.85) + driftX * (Math.pow(wf, 0.85) * avgReach * 0.72);
+                const wy = midBankY + ny * (2.8 + Math.pow(wf, 0.65) * avgOffshore * 0.85) + driftY * (Math.pow(wf, 0.85) * avgReach * 0.72);
+                const wr = Math.max(2.4, avgR * (1.55 - wf * 0.45) + dist * 0.14);
+                const fade = 1 - wf * 0.65;
+                wakeLobes.push({
+                    x: wx,
+                    y: wy,
+                    r: wr,
+                    coreAlpha: 0.095 * sharedEnv * fade,
+                    haloAlpha: 0.068 * sharedEnv * fade
+                });
+            }
+
+            links.push({
+                shoreNodes,
+                wakeLobes,
+                palette: a.palette || b.palette || PALETTES.humanoid
+            });
+        }
+    }
+
+    return links;
 }

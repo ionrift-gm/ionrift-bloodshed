@@ -31,6 +31,12 @@ import {
     previewAoeShake,
     previewDamageVignette
 } from "./services/ScreenImpactService.mjs";
+import {
+    previewNearDeathSensory,
+    previewTurnPulseSensory,
+    previewKnockoutSensory,
+    clearSensoryState
+} from "./services/NearDeathSensoryService.mjs";
 import { SplatterController } from "./controllers/SplatterController.mjs";
 
 const splatterMethods = {
@@ -122,6 +128,40 @@ const splatterMethods = {
      */
     previewDamageVignette(opts) {
         return previewDamageVignette(opts);
+    },
+
+    /**
+     * Preview Near-Death (<= 25% HP) Acute Shock -> Acclimation sensory envelope.
+     *
+     * @param {Object} [opts]
+     */
+    previewNearDeathSensory(opts) {
+        return previewNearDeathSensory(opts);
+    },
+
+    /**
+     * Preview the 2.6s Turn-Start Near-Death reminder pulse.
+     *
+     * @param {Object} [opts]
+     */
+    previewTurnPulseSensory(opts) {
+        return previewTurnPulseSensory(opts);
+    },
+
+    /**
+     * Preview the 0 HP Unconscious knockout sensory sink.
+     *
+     * @param {Object} [opts]
+     */
+    previewKnockoutSensory(opts) {
+        return previewKnockoutSensory(opts);
+    },
+
+    /**
+     * Clear any active near-death sensory overlay, sway, and audio ducking.
+     */
+    clearSensoryState() {
+        clearSensoryState();
     },
 
     /**

@@ -278,12 +278,24 @@ export function shakeToken(targetToken, options = {}) {
     const fallbackY = targetToken.center?.y ?? targetToken.y ?? 0;
     const startTime = _now();
 
+    const syncAttachedOverlayAngle = (angleDeg) => {
+        if (!Array.isArray(targetToken.children)) return;
+        const rotRad = (angleDeg * Math.PI) / 180;
+        for (const child of targetToken.children) {
+            if (child?.name === "ionrift-bloodshed-token-marks" || child?.name === "ionrift-bloodshed-token-drips") {
+                child.angle = angleDeg;
+                child.rotation = rotRad;
+            }
+        }
+    };
+
     const cleanup = () => {
         canvas?.app?.ticker?.remove?.(tick);
         if (tokenId) _activeShakes.delete(tokenId);
         if (!targetToken.destroyed && !targetToken._destroyed && targetToken.mesh && !targetToken.mesh.destroyed) {
             const restingAngle = targetToken.document?.lockRotation ? 0 : (targetToken.document?.rotation || 0);
             targetToken.mesh.angle = restingAngle;
+            syncAttachedOverlayAngle(restingAngle);
             const cx = targetToken.center?.x ?? fallbackX;
             const cy = targetToken.center?.y ?? fallbackY;
             targetToken.mesh.position?.set?.(cx, cy);
@@ -313,8 +325,10 @@ export function shakeToken(targetToken, options = {}) {
         const restingAngle = targetToken.document?.lockRotation ? 0 : (targetToken.document?.rotation || 0);
         const cx = targetToken.center?.x ?? fallbackX;
         const cy = targetToken.center?.y ?? fallbackY;
+        const shockAngleDeg = restingAngle + frame.shockAngle;
 
-        targetToken.mesh.angle = restingAngle + frame.shockAngle;
+        targetToken.mesh.angle = shockAngleDeg;
+        syncAttachedOverlayAngle(shockAngleDeg);
         targetToken.mesh.position?.set?.(cx + frame.offsetX, cy + frame.offsetY);
         targetToken.pivot?.set?.(-frame.offsetX, -frame.offsetY);
 
