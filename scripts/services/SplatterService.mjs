@@ -2700,19 +2700,19 @@ function _ensureTokenOverlay(token, explicitRingRadius = null) {
     const rt = PIXI.RenderTexture.create({ width: w, height: h, resolution: TOKEN_OVERLAY_RESOLUTION });
     const poolRt = PIXI.RenderTexture.create({ width: w, height: h, resolution: TOKEN_OVERLAY_RESOLUTION });
     const sprite = new PIXI.Sprite(rt);
-    sprite.name = "ionrift-bloodshed-token-marks";
+    sprite.name = `${MODULE_ID}-token-marks`;
     sprite.alpha = 0.90;
     sprite.eventMode = "none";
 
     const poolSprite = new PIXI.Sprite(poolRt);
-    poolSprite.name = "ionrift-bloodshed-token-pool";
+    poolSprite.name = `${MODULE_ID}-token-pool`;
     poolSprite.eventMode = "none";
     if (typeof sprite.addChild === "function") {
         sprite.addChild(poolSprite);
     }
 
     const dripGfx = ensureGraphicsCompat(new PIXI.Graphics());
-    dripGfx.name = "ionrift-bloodshed-token-drips";
+    dripGfx.name = `${MODULE_ID}-token-drips`;
     dripGfx.alpha = 0.90;
     dripGfx.eventMode = "none";
 
@@ -2778,13 +2778,13 @@ function _initLayers() {
     _poolRenderTexture = PIXI.RenderTexture.create({ width: rtW, height: rtH, resolution });
 
     _decalSprite = new PIXI.Sprite(_renderTexture);
-    _decalSprite.name = "ionrift-bloodshed-decals";
+    _decalSprite.name = `${MODULE_ID}-decals`;
     _decalSprite.position.set(_rtOrigin.x, _rtOrigin.y);
     _decalSprite.alpha = 0.88;
     _decalSprite.eventMode = "none";
 
     _poolSprite = new PIXI.Sprite(_poolRenderTexture);
-    _poolSprite.name = "ionrift-bloodshed-pool";
+    _poolSprite.name = `${MODULE_ID}-pool`;
     _poolSprite.eventMode = "none";
     if (typeof _decalSprite.addChild === "function") {
         _decalSprite.addChild(_poolSprite);
@@ -2801,7 +2801,7 @@ function _initLayers() {
     _decalSprite.zIndex = 0;
 
     _waterLayer = ensureGraphicsCompat(new PIXI.Graphics());
-    _waterLayer.name = "ionrift-bloodshed-water";
+    _waterLayer.name = `${MODULE_ID}-water`;
     _waterLayer.eventMode = "none";
     _waterLayer.elevation = baseElevation;
     _waterLayer.sortLayer = 345;
@@ -2809,7 +2809,7 @@ function _initLayers() {
     _waterLayer.zIndex = -1;
 
     _flightLayer = ensureGraphicsCompat(new PIXI.Graphics());
-    _flightLayer.name = "ionrift-bloodshed-flight";
+    _flightLayer.name = `${MODULE_ID}-flight`;
     _flightLayer.eventMode = "none";
     _flightLayer.elevation = baseElevation;
     _flightLayer.sortLayer = 950;
@@ -2817,7 +2817,7 @@ function _initLayers() {
     _flightLayer.zIndex = 100;
 
     _flightPoolLayer = ensureGraphicsCompat(new PIXI.Graphics());
-    _flightPoolLayer.name = "ionrift-bloodshed-flight-pool";
+    _flightPoolLayer.name = `${MODULE_ID}-flight-pool`;
     _flightPoolLayer.eventMode = "none";
     if (typeof _flightLayer.addChild === "function") {
         _flightLayer.addChild(_flightPoolLayer);

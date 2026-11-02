@@ -12,6 +12,7 @@
  */
 
 import {
+    MODULE_ID,
     SIZE_SCALES,
     SHAKE_INTENSITY_FACTORS,
     SPLATTER_INTENSITY
@@ -282,7 +283,7 @@ export function shakeToken(targetToken, options = {}) {
         if (!Array.isArray(targetToken.children)) return;
         const rotRad = (angleDeg * Math.PI) / 180;
         for (const child of targetToken.children) {
-            if (child?.name === "ionrift-bloodshed-token-marks" || child?.name === "ionrift-bloodshed-token-drips") {
+            if (child?.name === `${MODULE_ID}-token-marks` || child?.name === `${MODULE_ID}-token-drips`) {
                 child.angle = angleDeg;
                 child.rotation = rotRad;
             }

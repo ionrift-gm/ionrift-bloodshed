@@ -14,7 +14,7 @@
  *      - Brief 2-beat somatic reminder (heartbeat + momentary peripheral tighten + brief audio dip) right when the player acts or rolls a Death Save.
  */
 
-import { SETTINGS, SHAKE_INTENSITY_FACTORS, SPLATTER_INTENSITY } from "../data/constants.mjs";
+import { MODULE_ID, SETTINGS, SHAKE_INTENSITY_FACTORS, SPLATTER_INTENSITY } from "../data/constants.mjs";
 import { getSetting } from "../settings.mjs";
 
 export const SENSORY_STATE = {
@@ -155,11 +155,13 @@ export function classifySensoryState(hp, maxHp) {
 function _ensureOverlayElements() {
     if (typeof document === "undefined" || !document.body) return null;
 
-    if (document.head && !document.getElementById("ionrift-bloodshed-sensory-styles")) {
+    const styleId = `${MODULE_ID}-sensory-styles`;
+    const overlayId = `${MODULE_ID}-periphery`;
+    if (document.head && !document.getElementById(styleId)) {
         const style = document.createElement("style");
-        style.id = "ionrift-bloodshed-sensory-styles";
+        style.id = styleId;
         style.textContent = `
-#ionrift-bloodshed-periphery {
+#${overlayId} {
     position: fixed;
     inset: 0;
     pointer-events: none;
@@ -169,7 +171,7 @@ function _ensureOverlayElements() {
     transition: opacity 420ms ease-out;
     will-change: opacity;
 }
-#ionrift-bloodshed-periphery .ionrift-periphery-blur {
+#${overlayId} .ionrift-periphery-blur {
     position: absolute;
     inset: 0;
     pointer-events: none;
@@ -179,7 +181,7 @@ function _ensureOverlayElements() {
     -webkit-mask-image: radial-gradient(ellipse at center, transparent 36%, rgba(0, 0, 0, 0.48) 64%, rgba(0, 0, 0, 0.96) 92%);
     will-change: backdrop-filter;
 }
-#ionrift-bloodshed-periphery .ionrift-periphery-vignette {
+#${overlayId} .ionrift-periphery-vignette {
     position: absolute;
     inset: 0;
     pointer-events: none;
@@ -190,10 +192,10 @@ function _ensureOverlayElements() {
     }
 
     if (!_overlayEl || !_overlayEl.isConnected) {
-        _overlayEl = document.getElementById("ionrift-bloodshed-periphery");
+        _overlayEl = document.getElementById(overlayId);
         if (!_overlayEl) {
             _overlayEl = document.createElement("div");
-            _overlayEl.id = "ionrift-bloodshed-periphery";
+            _overlayEl.id = overlayId;
 
             _blurEl = document.createElement("div");
             _blurEl.className = "ionrift-periphery-blur";

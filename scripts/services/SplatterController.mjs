@@ -35,7 +35,7 @@ import {
     syncTokenWaterLeak,
     resolveTokenRotationDeg,
     syncTokenOverlayRotation
-} from "../services/SplatterService.mjs";
+} from "./SplatterService.mjs";
 import {
     getActorWounds,
     hasManagedActorWounds,
@@ -48,23 +48,23 @@ import {
     syncAllSceneTokenWounds,
     clearSceneActorsWounds,
     resetActorWoundServiceState
-} from "../services/ActorWoundService.mjs";
+} from "./ActorWoundService.mjs";
 import {
     shakeToken,
     cancelTokenShake,
     clearAllTokenShakes
-} from "../services/TokenShakeService.mjs";
+} from "./TokenShakeService.mjs";
 import {
     isScreenImpactEnabled,
     queueStrikeScreenImpact,
     clearPendingScreenImpacts
-} from "../services/ScreenImpactService.mjs";
+} from "./ScreenImpactService.mjs";
 import {
     isNearDeathSensoryEnabled,
     evaluateActorSensoryTransition,
     evaluateCombatTurnSensoryPulse,
     resetAllSensoryState
-} from "../services/NearDeathSensoryService.mjs";
+} from "./NearDeathSensoryService.mjs";
 import { getSetting } from "../settings.mjs";
 import { createSeededRng } from "../utils/prng.mjs";
 
@@ -689,12 +689,12 @@ export class SplatterController {
             if (!tokenDoc) return;
 
             const root = _resolveHtmlRoot(html);
-            if (!root || root.querySelector?.(".ionrift-bloodshed-no-splatter")) return;
+            if (!root || root.querySelector?.(`.${MODULE_ID}-no-splatter`)) return;
 
             const noSplatter = Boolean(tokenDoc.getFlag(MODULE_ID, FLAGS.NO_SPLATTER));
 
             const fieldHtml = `
-                <div class="form-group ionrift-bloodshed-no-splatter">
+                <div class="form-group ${MODULE_ID}-no-splatter">
                     <label>Suppress Damage Splatter</label>
                     <div class="form-fields">
                         <input type="checkbox" name="flags.${MODULE_ID}.${FLAGS.NO_SPLATTER}" ${noSplatter ? "checked" : ""} />

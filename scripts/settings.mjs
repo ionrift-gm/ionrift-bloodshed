@@ -17,7 +17,7 @@ import {
     previewKnockoutSensory,
     clearSensoryState
 } from "./services/NearDeathSensoryService.mjs";
-import { SplatterController } from "./controllers/SplatterController.mjs";
+import { SplatterController } from "./services/SplatterController.mjs";
 
 const BaseMenuApp = globalThis.foundry?.applications?.api?.ApplicationV2
     ?? globalThis.FormApplication
@@ -523,7 +523,7 @@ export function injectShakePreviewButtons(form, root = null) {
 
         const btn = document.createElement("button");
         btn.type = "button";
-        btn.className = "ionrift-bloodshed-preview-btn";
+        btn.className = `${MODULE_ID}-preview-btn`;
         btn.dataset.bloodshedPreview = spec.previewId;
         btn.title = spec.title;
         btn.style.cssText = [

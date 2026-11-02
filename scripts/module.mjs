@@ -6,8 +6,9 @@
 
 import { MODULE_ID, SETTINGS, SPLATTER_INTENSITY } from "./data/constants.mjs";
 import { registerSettings, registerLibraryFooter, bindSettingsLivePreview } from "./settings.mjs";
-import { BloodshedAPI } from "./api.mjs";
-import { SplatterController } from "./controllers/SplatterController.mjs";
+import { createBloodshedContext } from "./composition/createBloodshedContext.mjs";
+import { registerAccessors } from "./composition/accessors.mjs";
+import { SplatterController } from "./services/SplatterController.mjs";
 import { getLogger } from "./utils/logger.mjs";
 
 const CONTROLLERS = [
@@ -17,11 +18,8 @@ const CONTROLLERS = [
 Hooks.once("init", () => {
     getLogger().log(`Initialising Ionrift Bloodshed (${CONTROLLERS.length} controllers)`);
 
-    const moduleDoc = game.modules.get(MODULE_ID);
-    if (moduleDoc) moduleDoc.api = BloodshedAPI;
-
-    game.ionrift = game.ionrift || {};
-    game.ionrift.bloodshed = BloodshedAPI;
+    const context = createBloodshedContext();
+    registerAccessors(context);
 
     registerSettings();
 });
@@ -46,7 +44,9 @@ Hooks.once("ready", () => {
         } catch {}
     }
     const moduleDoc = game.modules.get(MODULE_ID);
-    if (moduleDoc && !moduleDoc.api) moduleDoc.api = BloodshedAPI;
+    if (moduleDoc && !moduleDoc.api) {
+        registerAccessors(createBloodshedContext());
+    }
     getLogger().log("Ready");
 });
 
