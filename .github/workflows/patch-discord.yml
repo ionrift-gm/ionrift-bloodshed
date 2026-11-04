@@ -1,0 +1,109 @@
+name: Post Discord Release Note
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to post from CHANGELOG.md (e.g. v0.2.0-ea.1)'
+        required: true
+        default: 'v0.2.0-ea.1'
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Post Discord Message
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const webhook = process.env.DISCORD_WEBHOOK;
+            if (!webhook) {
+              core.setFailed('Discord notification secret is not set');
+              return;
+            }
+
+            const rawTag = (process.env.INPUT_TAG || '').trim();
+            const version = rawTag.replace(/^v/i, '');
+            if (!version) {
+              core.setFailed('Input tag is required');
+              return;
+            }
+
+            const changelog = fs.readFileSync('CHANGELOG.md', 'utf8');
+            const lines = changelog.split(/\r?\n/);
+            let body = [];
+            let found = false;
+            const bracketHeader = `## [${version}]`;
+            const plainHeader = `## v${version}`;
+            const bareHeader = `## ${version}`;
+
+            for (const line of lines) {
+              if (line.startsWith('## ')) {
+                if (found) break;
+                if (
+                  line.startsWith(bracketHeader) ||
+                  line === plainHeader ||
+                  line.startsWith(`${plainHeader} `) ||
+                  line === bareHeader ||
+                  line.startsWith(`${bareHeader} `)
+                ) {
+                  found = true;
+                }
+                continue;
+              }
+              if (found) {
+                if (line.startsWith('### ')) {
+                  body.push('', `**${line.slice(4)}**`);
+                } else {
+                  body.push(line);
+                }
+              }
+            }
+
+            let desc = body.join('\n').trim();
+            if (!desc) {
+              core.setFailed(`No CHANGELOG.md section found for version ${version}`);
+              return;
+            }
+            if (desc.length > 3900) {
+              desc = desc.slice(0, 3900) + '\n\n_...see full notes on the Module Shelf_';
+            }
+
+            const shelfUrl = 'https://ionrift.cloud/module-shelf/';
+            const dateStr = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+            const payload = {
+              embeds: [{
+                title: `🩸 Ionrift Bloodshed: Early Access (v${version})`,
+                description: `${desc}\n\nInstall from the Module Shelf: Connect Patreon, copy the personal Foundry link, paste it into Add-on Modules.`,
+                color: 0x7B5CC4,
+                url: shelfUrl,
+                footer: {
+                  text: `Ionrift Workshop • Ionrift Bloodshed v${version} • ${dateStr}`
+                }
+              }]
+            };
+
+            const cleanWebhook = webhook.replace(/\/+$/, '');
+            console.log(`Posting Discord release note for v${version}`);
+            console.log(`Payload description:\n${desc}`);
+
+            const resp = await fetch(cleanWebhook, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload)
+            });
+
+            const text = await resp.text();
+            console.log(`Discord response status: ${resp.status}`);
+            if (!resp.ok) {
+              core.setFailed(`Discord post failed (${resp.status}): ${text}`);
+            } else {
+              console.log('Discord message posted successfully!');
+            }
