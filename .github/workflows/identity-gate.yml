@@ -1,0 +1,12 @@
+name: Identity Gate
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    branches: [main]
+
+jobs:
+  identity:
+    uses: ionrift-gm/ionrift-ci/.github/workflows/identity-gate.yml@main
+    secrets: inherit

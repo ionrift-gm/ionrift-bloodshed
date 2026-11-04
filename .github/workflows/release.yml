@@ -1,0 +1,238 @@
+name: Release Module
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      # ── Hygiene Gate ─────────────────────────────────────────
+      - name: Check for banned directories
+        run: |
+          BANNED_DIRS=("tests" "docs" ".audit" ".cursor" "scripts/tests" "ionrift_debug")
+          FOUND=0
+          for dir in "${BANNED_DIRS[@]}"; do
+            if [ -d "$dir" ]; then
+              echo "::error::Banned directory present in release tree: $dir/"
+              FOUND=1
+            fi
+          done
+          if [ "$FOUND" -ne 0 ]; then
+            echo "::error::Public repo hygiene violation: internal directories must not ship in releases."
+            exit 1
+          fi
+
+      - name: Check for banned root markdown files
+        run: |
+          ALLOWED="README.md CHANGELOG.md LICENSE LICENSING_POLICY.md ATTRIBUTION.md"
+          FOUND=0
+          for f in *.md; do
+            [ -e "$f" ] || continue
+            if ! echo "$ALLOWED" | grep -qw "$f"; then
+              echo "::error::Banned markdown file at repo root: $f"
+              FOUND=1
+            fi
+          done
+          if [ "$FOUND" -ne 0 ]; then
+            echo "::error::Only README.md, CHANGELOG.md, LICENSE, LICENSING_POLICY.md, and ATTRIBUTION.md are permitted at root."
+            exit 1
+          fi
+
+      - name: Check for internal planning and lock files
+        run: |
+          FOUND=0
+          for pattern in "*_PLAN.md" "*_SPEC.md" "*_STRATEGY.md" "*_BACKLOG.md" "*.lock"; do
+            MATCHES=$(find . -maxdepth 2 -name "$pattern" -not -path "./.git/*" 2>/dev/null)
+            if [ -n "$MATCHES" ]; then
+              echo "::error::Banned files matching '$pattern': $MATCHES"
+              FOUND=1
+            fi
+          done
+          if [ "$FOUND" -ne 0 ]; then
+            exit 1
+          fi
+
+      - name: Validate module.json
+        run: |
+          node -e '
+            const fs = require("fs");
+            const m = JSON.parse(fs.readFileSync("module.json", "utf8"));
+            const errs = [];
+            if (m.id !== "ionrift-bloodshed") errs.push("id must be ionrift-bloodshed");
+            if (!m.title) errs.push("Missing title");
+            if (!m.version) errs.push("Missing version");
+            if (!m.compatibility?.minimum) errs.push("Missing compatibility.minimum");
+            if (!m.compatibility?.verified) errs.push("Missing compatibility.verified");
+            for (const es of (m.esmodules || [])) {
+              if (!fs.existsSync(es)) errs.push("esmodule not found on disk: " + es);
+            }
+            for (const st of (m.styles || [])) {
+              const p = typeof st === "string" ? st : st.src;
+              if (p && !fs.existsSync(p)) errs.push("style not found on disk: " + p);
+            }
+            const libDep = (m.relationships?.requires || []).find(r => r.id === "ionrift-library");
+            if (!libDep) {
+              errs.push("Missing required dependency: ionrift-library");
+            } else if (libDep.manifest && libDep.manifest.includes("/releases/latest/")) {
+              errs.push("ionrift-library manifest uses /releases/latest/ — pin to a specific release tag");
+            }
+            if (errs.length) {
+              errs.forEach(e => console.error("::error::" + e));
+              process.exit(1);
+            }
+            console.log("module.json valid:", m.id, "v" + m.version);
+          '
+
+      - name: Syntax check JS and MJS files
+        run: |
+          find . -path ./node_modules -prune -o -path ./.git -prune -o \( -name "*.js" -o -name "*.mjs" \) -print0 | xargs -0 -n1 node --check
+
+      # ── Package Release ──────────────────────────────────────
+      - name: Extract Version from Tag
+        id: get_version
+        run: |
+          VERSION=${GITHUB_REF#refs/tags/v}
+          echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
+          if [[ "$VERSION" =~ -(ea|rc|beta|alpha) ]]; then
+            echo "PRERELEASE=true" >> $GITHUB_OUTPUT
+          else
+            echo "PRERELEASE=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Update module.json Version & URLs
+        env:
+          TAG_VERSION: ${{ steps.get_version.outputs.VERSION }}
+          REPO: ${{ github.repository }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const ver = process.env.TAG_VERSION;
+            const repo = process.env.REPO;
+            const m = JSON.parse(fs.readFileSync("module.json", "utf8"));
+            m.version = ver;
+            m.manifest = `https://github.com/${repo}/releases/latest/download/module.json`;
+            m.download = `https://github.com/${repo}/releases/download/v${ver}/module.zip`;
+            fs.writeFileSync("module.json", JSON.stringify(m, null, 4) + "\n");
+          '
+
+      - name: Create Release Zip
+        run: |
+          zip -r module.zip . \
+            -x ".git/*" \
+            -x ".github/*" \
+            -x ".gitignore" \
+            -x ".DS_Store" \
+            -x "*.lock" \
+            -x ".cursor/*" \
+            -x ".audit/*" \
+            -x "tests/*" \
+            -x "docs/*"
+
+      - name: Extract Changelog Section
+        id: changelog
+        env:
+          TAG_VERSION: ${{ steps.get_version.outputs.VERSION }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const ver = process.env.TAG_VERSION;
+            let body = "";
+            if (fs.existsSync("CHANGELOG.md")) {
+              const md = fs.readFileSync("CHANGELOG.md", "utf8");
+              const escaped = ver.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+              const re = new RegExp(`^##\\s+(?:\\[)?v?${escaped}(?:\\])?[^\\n]*\\n([\\s\\S]*?)(?=^##\\s|\\Z)`, "m");
+              const match = md.match(re);
+              if (match && match[1]) body = match[1].trim();
+            }
+            if (!body) body = `Release v${ver}`;
+            fs.writeFileSync("/tmp/release_notes.md", body);
+          '
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            module.json
+            module.zip
+          body_path: /tmp/release_notes.md
+          draft: false
+          prerelease: ${{ steps.get_version.outputs.PRERELEASE }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # ── Discord Notification (Early Access / Module Shelf) ───
+      - name: Notify Discord
+        uses: actions/github-script@v7
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          TAG_VERSION: ${{ steps.get_version.outputs.VERSION }}
+        with:
+          script: |
+            const fs = require("fs");
+            const webhookUrl = process.env.DISCORD_WEBHOOK;
+            if (!webhookUrl) {
+              core.setFailed("Discord notification secret is not configured — failing release notification step (TC5).");
+              return;
+            }
+            const m = JSON.parse(fs.readFileSync("module.json", "utf8"));
+            const ver = process.env.TAG_VERSION;
+            const notes = fs.existsSync("/tmp/release_notes.md")
+              ? fs.readFileSync("/tmp/release_notes.md", "utf8").trim()
+              : `Release v${ver}`;
+
+            const shelfUrl = "https://ionrift.cloud/module-shelf/";
+            const patreonUrl = "https://www.patreon.com/ionrift";
+            const wikiUrl = "https://github.com/ionrift-gm/ionrift-library/wiki";
+
+            const isEa = /-(ea|rc|beta|alpha)/i.test(ver);
+            const badge = isEa ? "Early Access (Acolyte+)" : "Release";
+
+            const description = [
+              notes.slice(0, 3500),
+              "",
+              `**Install from the [Module Shelf](${shelfUrl}):** Connect Patreon, copy your personal Foundry link, and paste it into Foundry's *Add-on Modules → Install Module* dialog.`
+            ].join("\n");
+
+            const payload = {
+              username: "Ionrift Releases",
+              embeds: [{
+                title: `${m.title} — v${ver} (${badge})`,
+                url: shelfUrl,
+                description,
+                color: 0x8b5cf6,
+                fields: [
+                  { name: "Install", value: `[Module Shelf](${shelfUrl})`, inline: true },
+                  { name: "Docs", value: `[Ionrift Wiki](${wikiUrl})`, inline: true },
+                  { name: "Patreon", value: `[Acolyte+ Access](${patreonUrl})`, inline: true }
+                ],
+                footer: { text: `${m.id} • Foundry VTT v${m.compatibility.minimum}–v${m.compatibility.verified}` },
+                timestamp: new Date().toISOString()
+              }]
+            };
+
+            const res = await fetch(webhookUrl, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(payload)
+            });
+            if (!res.ok) {
+              const txt = await res.text();
+              core.setFailed(`Discord webhook failed (${res.status}): ${txt}`);
+            } else {
+              console.log("Discord notification sent.");
+            }
