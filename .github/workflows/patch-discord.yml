@@ -81,7 +81,7 @@ jobs:
             const payload = {
               embeds: [{
                 title: `🩸 Ionrift Bloodshed: Early Access (v${version})`,
-                description: `${desc}\n\nInstall from the Module Shelf: Connect Patreon, copy the personal Foundry link, paste it into Add-on Modules.`,
+                description: `${desc}\n\nEarly Access for Acolyte+ patrons. Install from the Module Shelf: Connect Patreon, copy your personal Foundry link, paste it into Add-on Modules.`,
                 color: 0x7B5CC4,
                 url: shelfUrl,
                 footer: {
