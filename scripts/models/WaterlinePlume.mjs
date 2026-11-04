@@ -285,9 +285,6 @@ export function collectSceneWaterZones(bounds, rawRegions) {
             if (!waterConfig && doc.flags?.["ionrift-waterline"]?.configured) {
                 waterConfig = doc.flags["ionrift-waterline"];
             }
-            if (!waterConfig && doc.flags?.["ionrift-cartographer"]?.survey?.kind === "water") {
-                waterConfig = {};
-            }
             if (!waterConfig) continue;
 
             const shapes = doc.shapes?.contents ?? (Array.isArray(doc.shapes) ? doc.shapes : []);
