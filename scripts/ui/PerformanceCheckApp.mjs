@@ -55,7 +55,7 @@ export function renderPerformanceReportHtml(check, snapshot) {
         <div class="ionrift-bloodshed-perf">
             <p class="ionrift-bloodshed-perf-verdict" data-level="${_escape(check.verdict?.level)}">${_escape(check.verdict?.text)}</p>
             <table class="ionrift-bloodshed-perf-table">${rows}</table>
-            <p class="ionrift-bloodshed-perf-note">Bug reports sent by the GM include this summary for the GM's screen.</p>
+            <p class="ionrift-bloodshed-perf-note">Included automatically in GM bug reports.</p>
         </div>`;
 }
 
@@ -64,7 +64,7 @@ export class PerformanceCheckApp extends BaseMenuApp {
         if (_running) return this;
         _running = true;
         const seconds = Math.round((FRAME_CHECK_IDLE_MS + FRAME_CHECK_EFFECTS_MS) / 1000);
-        globalThis.ui?.notifications?.info?.(`Checking frame times for about ${seconds} seconds. Test effects will play on this screen only.`);
+        globalThis.ui?.notifications?.info?.(`Checking frame times (${seconds}s)...`);
         try {
             const check = await runFrameCheck();
             const snapshot = collectBloodshedDiagnostics();

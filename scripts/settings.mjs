@@ -233,7 +233,7 @@ export function buildBloodshedProfileConfig() {
         anchorKey: SETTINGS.SPLATTER_ENABLED,
         quickSetup: {
             title: "Quick Setup",
-            subtitle: "World presets for how much blood and camera impact everyone sees. Players can still opt out of shake and near-death effects.",
+            subtitle: "World presets for splatter scale, token wounds, and camera impact.",
             profiles: BLOODSHED_QUICK_SETUP_PROFILES,
             profileKeys: BLOODSHED_PROFILE_KEYS,
             keyLabels: PROFILE_KEY_LABELS,
@@ -439,7 +439,7 @@ export function registerSettings() {
     // ── 5. Performance ───────────────────────────────────────
     game.settings.register(MODULE_ID, SETTINGS.PERFORMANCE_MODE, {
         name: "Effects Quality",
-        hint: "Reduced drops the near-death blur and sway, halves camera shake, caps live droplets, and uses a lighter floor layer. Stains still match other players.",
+        hint: "Reduced drops near-death blur and sway, halves camera shake, caps live droplets, and lowers floor stain detail.",
         scope: "client",
         config: true,
         type: String,
@@ -460,7 +460,7 @@ export function registerSettings() {
         game.settings.registerMenu(MODULE_ID, "performanceCheckMenu", {
             name: "Performance Check",
             label: "Run Performance Check",
-            hint: "Plays test effects on this screen for a few seconds and reports frame times. Nothing is added to the scene.",
+            hint: "Plays a short sequence of test effects on your screen and reports frame times.",
             icon: "fas fa-gauge-high",
             type: PerformanceCheckApp,
             restricted: false

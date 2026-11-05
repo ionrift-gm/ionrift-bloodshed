@@ -2,17 +2,13 @@
 
 ## [0.2.0-ea.2] - 2026-11-05
 
-### Added
-- Effects Quality setting, chosen per player. Reduced drops the near-death blur and camera sway, halves screen shake, and keeps fewer droplets in the air at once. Floor stains still land the same as everyone else's.
-- Performance Check in module settings. It plays a few seconds of test effects on your screen and reports frame times, so you can tell whether lag comes from Bloodshed or from the scene itself.
-- Quick Setup presets for the world: Lightweight, Standard, and Cinematic.
-- Bug reports sent from module settings now include Bloodshed's performance details.
-
-### Fixed
-- Large scenes no longer reserve hundreds of MB of graphics memory for floor stains. A 6600 x 7600 map drops from about 380 MB to under 100 MB.
-- Area attacks that hit several tokens at once now save to the scene in one or two updates instead of one per token, which means less traffic for every connected player.
-- The near-death heartbeat no longer stalls the screen briefly each time it starts.
-- Blood seeping into water at a shoreline now settles after 10 minutes instead of 40, so the water layer stops redrawing sooner.
+- Quick Setup world presets: Lightweight, Standard, and Cinematic.
+- Per-player Effects Quality setting with a Reduced mode for lower-spec hardware.
+- Built-in Performance Check in module settings to test effect frame times locally.
+- Reduced floor stain graphics memory usage on large scenes.
+- Faster scene saving when area attacks hit multiple tokens at once.
+- Removed brief screen stall when the near-death heartbeat starts.
+- Shoreline blood seepage in water zones now settles after 10 minutes instead of 40.
 
 ## [0.2.0-ea.1] - 2026-11-04
 
