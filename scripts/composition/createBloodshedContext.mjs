@@ -30,6 +30,7 @@ import {
     clearSensoryState
 } from "../services/NearDeathSensoryService.mjs";
 import { SplatterController } from "../services/SplatterController.mjs";
+import { collectBloodshedDiagnostics, runFrameCheck } from "../services/PerformanceDiagnostics.mjs";
 
 const splatterMethods = {
     spawn(opts) {
@@ -124,6 +125,14 @@ const splatterMethods = {
 
     isTokenEnabled(tokenOrDoc) {
         return shouldTokenSplatter(tokenOrDoc);
+    },
+
+    diagnostics() {
+        return collectBloodshedDiagnostics();
+    },
+
+    runPerformanceCheck() {
+        return runFrameCheck();
     }
 };
 

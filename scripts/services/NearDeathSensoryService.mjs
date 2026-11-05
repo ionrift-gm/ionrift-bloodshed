@@ -16,6 +16,7 @@
 
 import { MODULE_ID, SETTINGS, SHAKE_INTENSITY_FACTORS, SPLATTER_INTENSITY } from "../data/constants.mjs";
 import { getSetting } from "../settings.mjs";
+import { isReducedEffects } from "./PerformanceMode.mjs";
 
 export const SENSORY_STATE = {
     HEALTHY: "healthy",
@@ -76,6 +77,9 @@ const _insertedLowPassFilters = new Map();
 
 /** @type {string|null} Last combat turn signature (`${combatId}:${round}:${turn}`) to prevent duplicate turn pulses */
 let _lastCombatTurnKey = null;
+
+/** @type {WeakMap<object, Map<number, AudioBuffer>>} Brown-noise buffers keyed by audio context, then frame count */
+const _noiseBufferCache = new WeakMap();
 
 function _now() {
     return typeof performance !== "undefined" ? performance.now() : Date.now();
@@ -373,7 +377,7 @@ export function evaluateSensoryEnvelope({
     };
 }
 
-function _applyVisualFrame(env, state) {
+function _applyVisualFrame(env, state, reduced = false) {
     const el = _ensureOverlayElements();
     if (!el) return;
 
@@ -381,7 +385,7 @@ function _applyVisualFrame(env, state) {
     el.style.opacity = "1";
 
     if (_blurEl) {
-        if (env.blurPx <= 0.08 && Math.abs(env.saturation - 1) <= 0.02) {
+        if (reduced || (env.blurPx <= 0.08 && Math.abs(env.saturation - 1) <= 0.02)) {
             _blurEl.style.backdropFilter = "none";
             _blurEl.style.webkitBackdropFilter = "none";
         } else {
@@ -406,7 +410,7 @@ function _applyVisualFrame(env, state) {
             _vignetteEl.style.background = `radial-gradient(circle at center, transparent ${innerPct}%, rgba(135, 8, 14, ${midAlpha}) ${midPct}%, rgba(185, 6, 12, ${edgeAlpha}) 100%)`;
         }
 
-        if (chroma > 0.25) {
+        if (chroma > 0.25 && !reduced) {
             const cRed = Math.min(0.68, 0.38 * env.acuteEnvelope + 0.28 * beat).toFixed(3);
             const cCyan = Math.min(0.45, 0.24 * env.acuteEnvelope + 0.16 * beat).toFixed(3);
             const glow = Math.min(0.82, 0.46 * vOp + 0.26 * beat).toFixed(3);
@@ -424,7 +428,7 @@ function _applyVisualFrame(env, state) {
 
     const viewport = _resolveViewport();
     if (viewport?.setSway) {
-        if (env.acclimated) {
+        if (env.acclimated || reduced) {
             viewport.resetSway();
         } else {
             viewport.setSway({
@@ -524,19 +528,8 @@ function _playSensoryAudioEnvelope(state, phase, durationMs) {
 
         // 1. Low-pass filtered brown-noise vascular pressure rush ("muffled tunnel hearing")
         if (typeof ctx.createBuffer === "function" && typeof ctx.createBufferSource === "function" && typeof ctx.createBiquadFilter === "function") {
-            const sampleRate = ctx.sampleRate || 44100;
-            const frameCount = Math.floor(sampleRate * durSec);
-            const buffer = ctx.createBuffer(1, frameCount, sampleRate);
-            const data = buffer.getChannelData(0);
-            let lastOut = 0;
-            for (let i = 0; i < frameCount; i++) {
-                const white = Math.random() * 2 - 1;
-                lastOut = (lastOut + (0.02 * white)) / 1.02;
-                data[i] = lastOut * 3.2;
-            }
-
             const noiseSrc = ctx.createBufferSource();
-            noiseSrc.buffer = buffer;
+            noiseSrc.buffer = _getBrownNoiseBuffer(ctx, durSec);
 
             const lowPass = ctx.createBiquadFilter();
             lowPass.type = "lowpass";
@@ -578,6 +571,36 @@ function _playSensoryAudioEnvelope(state, phase, durationMs) {
     }
 }
 
+/**
+ * Brown-noise buffers are a few hundred thousand samples; building one blocks the main thread,
+ * so each length is generated once per audio context and reused.
+ * @param {BaseAudioContext} ctx
+ * @param {number} durSec
+ * @returns {AudioBuffer}
+ */
+function _getBrownNoiseBuffer(ctx, durSec) {
+    const sampleRate = ctx.sampleRate || 44100;
+    const frameCount = Math.floor(sampleRate * durSec);
+    let byLength = _noiseBufferCache.get(ctx);
+    if (!byLength) {
+        byLength = new Map();
+        _noiseBufferCache.set(ctx, byLength);
+    }
+    const cached = byLength.get(frameCount);
+    if (cached) return cached;
+
+    const buffer = ctx.createBuffer(1, frameCount, sampleRate);
+    const data = buffer.getChannelData(0);
+    let lastOut = 0;
+    for (let i = 0; i < frameCount; i++) {
+        const white = Math.random() * 2 - 1;
+        lastOut = (lastOut + (0.02 * white)) / 1.02;
+        data[i] = lastOut * 3.2;
+    }
+    byLength.set(frameCount, buffer);
+    return buffer;
+}
+
 function _scheduleHeartThud(ctx, startTime, startFreq, endFreq, peakGain) {
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -616,6 +639,7 @@ function _startEnvelopeLoop(state, phase, durationMs, playAudio = true) {
     _envelopeDurationMs = durationMs;
 
     const factor = _scaleFactor();
+    const reduced = isReducedEffects();
 
     if (playAudio) {
         _playSensoryAudioEnvelope(state, phase, durationMs);
@@ -629,7 +653,7 @@ function _startEnvelopeLoop(state, phase, durationMs, playAudio = true) {
         durationMs,
         scaleFactor: factor
     });
-    _applyVisualFrame(initialEnv, state);
+    _applyVisualFrame(initialEnv, state, reduced);
     _applyAudioDuckFrame(initialEnv);
 
     if (typeof requestAnimationFrame !== "function") return;
@@ -644,7 +668,7 @@ function _startEnvelopeLoop(state, phase, durationMs, playAudio = true) {
             scaleFactor: factor
         });
 
-        _applyVisualFrame(env, _currentState);
+        _applyVisualFrame(env, _currentState, reduced);
         _applyAudioDuckFrame(env);
 
         if (env.acclimated) {
@@ -858,7 +882,7 @@ export function previewNearDeathSensory({ appElement = null } = {}) {
     setTimeout(() => {
         if (_currentPhase === SENSORY_PHASE.ACCLIMATED) clearSensoryState();
     }, ACUTE_NEAR_DEATH_MS + 1200);
-    globalThis.ui?.notifications?.info?.("Previewing Near-Death sensory shock (5.5s acute -> acclimated).");
+    globalThis.ui?.notifications?.info?.("Previewing Near-Death sensory shock (5.5s acute, then acclimated).");
     return true;
 }
 
@@ -890,7 +914,7 @@ export function previewKnockoutSensory({ appElement = null } = {}) {
     setTimeout(() => {
         if (_currentPhase === SENSORY_PHASE.ACCLIMATED) clearSensoryState();
     }, ACUTE_UNCONSCIOUS_MS + 1200);
-    globalThis.ui?.notifications?.info?.("Previewing Knockout (0 HP) sensory sink (6.0s acute -> acclimated).");
+    globalThis.ui?.notifications?.info?.("Previewing Knockout (0 HP) sensory sink (6.0s acute, then acclimated).");
     return true;
 }
 

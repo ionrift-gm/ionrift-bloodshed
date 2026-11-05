@@ -17,7 +17,13 @@ export const SETTINGS = {
     SCREEN_SHAKE_RECIPIENT: "screenShakeRecipient",
     SCREEN_SHAKE_CLIENT: "screenShakeClient",
     DAMAGE_VIGNETTE_CLIENT: "damageVignetteClient",
-    NEAR_DEATH_SENSORY_CLIENT: "nearDeathSensoryClient"
+    NEAR_DEATH_SENSORY_CLIENT: "nearDeathSensoryClient",
+    PERFORMANCE_MODE: "performanceMode"
+};
+
+export const PERFORMANCE_MODE = {
+    FULL: "full",
+    REDUCED: "reduced"
 };
 
 export const SHAKE_RECIPIENT = {
@@ -84,7 +90,7 @@ export const PARTICLE_GRAVITY = 0.24;
 export const SLICE_GROW_DURATION_MS = 220;
 export const WATER_PLUME_DURATION_MS = 40000;
 export const SHORE_RUNOFF_DURATION_MS = 36000;
-export const SHORE_SEEPAGE_DURATION_MS = 2400000;
+export const SHORE_SEEPAGE_DURATION_MS = 600000;
 export const MAX_ACTIVE_WATER_PLUMES = 90;
 export const MAX_ACTIVE_SHORE_RUNOFFS = 48;
 export const MAX_ACTIVE_SHORE_SEEPAGES = 36;

@@ -216,14 +216,21 @@ function _sceneQueueKey(scene) {
     return scene?.id ?? scene?._id ?? scene;
 }
 
-async function _writeSceneHistoryRecord(targetScene, eventRecord) {
+async function _writeSceneHistoryRecords(targetScene, eventRecords) {
     try {
         const existing = targetScene.getFlag(MODULE_ID, FLAGS.SCENE_HISTORY);
         const list = Array.isArray(existing) ? existing.slice() : [];
-        if (eventRecord?.seed !== undefined && list.some(e => e?.seed === eventRecord.seed)) {
-            return;
+        const seen = new Set(list.map(e => e?.seed).filter(seed => seed !== undefined));
+        let added = 0;
+        for (const record of eventRecords) {
+            if (record?.seed !== undefined) {
+                if (seen.has(record.seed)) continue;
+                seen.add(record.seed);
+            }
+            list.push(record);
+            added++;
         }
-        list.push(eventRecord);
+        if (added === 0) return;
         const trimmed = list.length > MAX_HISTORY_EVENTS
             ? list.slice(list.length - MAX_HISTORY_EVENTS)
             : list;
@@ -233,22 +240,47 @@ async function _writeSceneHistoryRecord(targetScene, eventRecord) {
     }
 }
 
+/**
+ * Each history write replaces the whole flag array and broadcasts to every client.
+ * Records that arrive while a write is in flight join one follow-up write.
+ * @type {Map<object|string, { records: Array<Object>, done: Promise<void> }>}
+ */
+const _pendingHistoryBatches = new Map();
+
 export function _appendSceneHistory(eventRecord, targetScene = canvas?.scene) {
     if (!game.user?.isGM || !targetScene?.getFlag || !targetScene?.setFlag) {
         return Promise.resolve();
     }
     const queueKey = _sceneQueueKey(targetScene);
+    const pending = _pendingHistoryBatches.get(queueKey);
+    if (pending) {
+        pending.records.push(eventRecord);
+        return pending.done;
+    }
+
+    const batch = { records: [eventRecord], done: null };
+    _pendingHistoryBatches.set(queueKey, batch);
+    const runBatch = () => {
+        if (_pendingHistoryBatches.get(queueKey) === batch) {
+            _pendingHistoryBatches.delete(queueKey);
+        }
+        return _writeSceneHistoryRecords(targetScene, batch.records);
+    };
     const prev = _sceneHistoryWriteQueues.get(queueKey);
-    const next = prev
-        ? prev.catch(() => {}).then(() => _writeSceneHistoryRecord(targetScene, eventRecord))
-        : _writeSceneHistoryRecord(targetScene, eventRecord);
+    const next = prev ? prev.catch(() => {}).then(runBatch) : runBatch();
     const tracked = next.finally(() => {
         if (_sceneHistoryWriteQueues.get(queueKey) === tracked) {
             _sceneHistoryWriteQueues.delete(queueKey);
         }
     });
+    batch.done = tracked;
     _sceneHistoryWriteQueues.set(queueKey, tracked);
     return tracked;
+}
+
+export function _resetSceneHistoryWrites() {
+    _sceneHistoryWriteQueues.clear();
+    _pendingHistoryBatches.clear();
 }
 
 export async function _clearSceneSplatter() {

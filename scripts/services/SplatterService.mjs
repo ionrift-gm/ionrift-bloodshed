@@ -28,6 +28,7 @@ import {
     drawUpperBankDryRunoffGfx
 } from "./SplatterRenderer.mjs";
 import { createSeededRng } from "../utils/prng.mjs";
+import { getParticleBudget } from "./PerformanceMode.mjs";
 import {
     splatterState,
     _activeParticles,
@@ -256,6 +257,10 @@ export function spawnSplatter(opts) {
         }, maxCount, rng);
 
         if (burst.length > 0) {
+            const liveSlots = Math.max(0, getParticleBudget() - _activeParticles.length);
+            if (burst.length > liveSlots) {
+                _bakeParticlesWithoutFlight(burst.splice(liveSlots), rng);
+            }
             _activeParticles.push(...burst);
         }
     }
@@ -621,6 +626,36 @@ export function destroySplatter() {
         splatterState.renderTexture = null;
     }
     _unbindTicker();
+}
+
+/**
+ * Land droplets at their resting spot and stamp them in one render pass,
+ * so the floor matches a full-flight client without per-frame animation.
+ * @param {Array<Object>} particles
+ * @param {() => number} rng
+ */
+function _bakeParticlesWithoutFlight(particles, rng) {
+    if (!particles.length || !splatterState.renderTexture || !canvas?.app?.renderer) return;
+    const gfx = new PIXI.Graphics();
+    const poolGfx = new PIXI.Graphics();
+    gfx._poolGfx = poolGfx;
+    let drawn = 0;
+    for (const p of particles) {
+        if (splatterState.stampCount >= MAX_STAMPS_PER_SCENE) break;
+        fastForwardParticle(p, rng);
+        if (!p.isShrapnel && (p.landedInWater || (p.landedInSwash && (p.waterQuery?.signedDist ?? 0) >= -6.5))) continue;
+        _drawLandedParticleToGfx(gfx, p, rng);
+        splatterState.stampCount++;
+        drawn++;
+    }
+    if (drawn > 0) {
+        _renderToTexture(canvas.app.renderer, gfx, splatterState.renderTexture, false);
+        if (splatterState.poolRenderTexture) {
+            _renderToTexture(canvas.app.renderer, poolGfx, splatterState.poolRenderTexture, false);
+        }
+    }
+    poolGfx.destroy();
+    gfx.destroy();
 }
 
 function _bindTicker() {

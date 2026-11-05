@@ -18,6 +18,7 @@ import {
     SHAKE_RECIPIENT
 } from "../data/constants.mjs";
 import { getSetting } from "../settings.mjs";
+import { getShakeScale } from "./PerformanceMode.mjs";
 
 const BATCH_COALESCE_MS = 80;
 
@@ -132,9 +133,19 @@ export function shakeScreen(options = {}) {
     }
     const viewport = _getViewport();
     if (viewport?.shake) {
-        return viewport.shake(options);
+        return viewport.shake(_scaleShakeOptions(options));
     }
     return false;
+}
+
+function _scaleShakeOptions(options) {
+    const scale = getShakeScale();
+    if (scale === 1) return options;
+    return {
+        ...options,
+        strength: (options.strength ?? 15) * scale,
+        rotation: (options.rotation ?? 0.8) * scale
+    };
 }
 
 /**
@@ -300,9 +311,9 @@ export function evaluateScreenImpactBatch(batch) {
                     const res = viewport.shakeForAoe({
                         x: avgX,
                         y: avgY,
-                        strength,
+                        strength: strength * getShakeScale(),
                         duration,
-                        rotation,
+                        rotation: rotation * getShakeScale(),
                         severity,
                         flashVignette: false
                     });

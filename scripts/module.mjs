@@ -9,6 +9,7 @@ import { registerSettings, registerLibraryFooter, bindSettingsLivePreview } from
 import { createBloodshedContext } from "./composition/createBloodshedContext.mjs";
 import { registerAccessors } from "./composition/accessors.mjs";
 import { SplatterController } from "./services/SplatterController.mjs";
+import { attachBloodshedBugReport } from "./services/PerformanceDiagnostics.mjs";
 import { getLogger } from "./utils/logger.mjs";
 
 const CONTROLLERS = [
@@ -73,5 +74,7 @@ for (const [hookName, handlers] of _hookMap) {
         }
     });
 }
+
+Hooks.on("ionrift.collectBugReport", (builder) => attachBloodshedBugReport(builder));
 
 bindSettingsLivePreview(CONTROLLERS);

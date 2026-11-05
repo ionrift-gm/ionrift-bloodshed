@@ -16,7 +16,7 @@ Ionrift Bloodshed is in Early Access for **Acolyte+** patrons. Install via the *
 
 * **Directional Splatter & Slash Arcs:** Damage events launch directional droplet sprays, growing floor slices, exit jets, and impact craters oriented along the attack vector.
 * **Persistent Floor Decals & Trails:** Landed droplets bake into a single scene decal texture per level, and wounded tokens leave movement trails across the floor.
-* **Creature Biology Palettes:** Oozes, plants, aberrations, fiends, celestials, and humanoids bleed in their own manifest colours; constructs and skeletons shed dry shrapnel and fracture marks; incorporeal creatures do not bleed.
+* **Creature Biology Palettes:** Oozes, plants, aberrations, fiends, celestials, and humanoids bleed in their own creature colours; constructs and skeletons shed dry shrapnel and fracture marks; incorporeal creatures do not bleed.
 * **Token Wounds & Battle Stains:** Wounds accumulate on token overlays, convert to dried battle stains when healed, fade over time or rest, and wash off when tokens soak in water.
 * **Waterline Dispersion:** Blood striking or leaking into `ionrift-waterline` water zones disperses into drifting plumes and shoreline runoff.
 * **Combat Impact & Near-Death State:** Optional hit-reaction token shake, camera screen shake, area-of-effect blast waves, damage vignettes, and a near-death sensory state.

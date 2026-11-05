@@ -19,10 +19,13 @@ import {
     resolveCreatureType
 } from "../../data/SplatterProfiles.mjs";
 import { ensureGraphicsCompat } from "../SplatterRenderer.mjs";
+import { getDecalTexelBudget, getDecalMinResolution, getSeepageMaxDurationMs } from "../PerformanceMode.mjs";
 
 /** Floor decal texels per scene px on small and mid scenes; stains are drawn without antialiasing, so 1x shows stair-steps when zoomed in. */
 export const MAX_DECAL_RESOLUTION = 2;
-/** Texel budget per floor decal layer (two layers, 4 bytes each), so large scenes ease back toward 1x instead of exhausting GPU memory. */
+/** Floor for large scenes. Below this, stains read as soft smudges at normal zoom. */
+export const MIN_DECAL_RESOLUTION = 0.5;
+/** Texel budget per floor decal layer (two layers, 4 bytes each), so large scenes drop below 1x instead of exhausting GPU memory. */
 export const DECAL_TEXEL_BUDGET = 12_000_000;
 /** Token overlays are token-sized, so they always get the higher resolution. */
 export const TOKEN_OVERLAY_RESOLUTION = 2;
@@ -92,17 +95,26 @@ export function _ensureTickerBound() {
 
 /**
  * Floor decal RenderTexture resolution for a scene: up to `MAX_DECAL_RESOLUTION`, reduced to fit
- * the texel budget and the GPU's max texture size, never below 1.
+ * the texel budget down to `MIN_DECAL_RESOLUTION`. The GPU's max texture size is a hard cap.
  * @param {number} width   Scene width in px
  * @param {number} height  Scene height in px
  * @param {number} [maxTextureSize=8192]
+ * @param {number} [texelBudget=DECAL_TEXEL_BUDGET]
+ * @param {number} [minResolution=MIN_DECAL_RESOLUTION]
  * @returns {number}
  */
-export function resolveDecalResolution(width, height, maxTextureSize = 8192) {
+export function resolveDecalResolution(
+    width,
+    height,
+    maxTextureSize = 8192,
+    texelBudget = DECAL_TEXEL_BUDGET,
+    minResolution = MIN_DECAL_RESOLUTION
+) {
     const area = Math.max(1, width * height);
-    const byBudget = Math.sqrt(DECAL_TEXEL_BUDGET / area);
+    const byBudget = Math.sqrt(Math.max(1, texelBudget) / area);
     const bySize = maxTextureSize / Math.max(1, width, height);
-    return Math.max(1, Math.min(MAX_DECAL_RESOLUTION, byBudget, bySize));
+    const budgeted = Math.max(minResolution, Math.min(MAX_DECAL_RESOLUTION, byBudget));
+    return Math.min(budgeted, bySize);
 }
 
 export function _maxTextureSize(renderer) {
@@ -217,7 +229,7 @@ export function _enqueueShoreSeepage(seepage, now = _now()) {
         _activeShoreSeepages.shift();
     }
     const delayMs = Math.max(0, seepage.delayMs || 0);
-    const durationMs = Math.max(5000, seepage.durationMs || SHORE_SEEPAGE_DURATION_MS);
+    const durationMs = Math.max(5000, Math.min(getSeepageMaxDurationMs(), seepage.durationMs || SHORE_SEEPAGE_DURATION_MS));
     _activeShoreSeepages.push({
         ...seepage,
         targetRadius: seepage.radius,
@@ -338,7 +350,13 @@ export function _initLayers() {
     const rtW = dims.sceneWidth ?? dims.width ?? 4000;
     const rtH = dims.sceneHeight ?? dims.height ?? 3000;
 
-    const resolution = resolveDecalResolution(rtW, rtH, _maxTextureSize(canvas.app?.renderer));
+    const resolution = resolveDecalResolution(
+        rtW,
+        rtH,
+        _maxTextureSize(canvas.app?.renderer),
+        getDecalTexelBudget(),
+        getDecalMinResolution()
+    );
     splatterState.renderTexture = PIXI.RenderTexture.create({ width: rtW, height: rtH, resolution });
     splatterState.poolRenderTexture = PIXI.RenderTexture.create({ width: rtW, height: rtH, resolution });
 

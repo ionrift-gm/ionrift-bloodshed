@@ -2,7 +2,8 @@
  * Ionrift Bloodshed: Centralized Settings Registration & Live-Preview Bridge.
  */
 
-import { MODULE_ID, MODULE_LABEL, SETTINGS, FLAGS, SPLATTER_INTENSITY, SHAKE_RECIPIENT } from "./data/constants.mjs";
+import { MODULE_ID, MODULE_LABEL, SETTINGS, FLAGS, SPLATTER_INTENSITY, SHAKE_RECIPIENT, PERFORMANCE_MODE } from "./data/constants.mjs";
+import { PerformanceCheckApp } from "./ui/PerformanceCheckApp.mjs";
 import { destroySplatter, clearDecals, clearTokenMarks } from "./services/SplatterService.mjs";
 import { clearSceneActorsWounds } from "./services/ActorWoundService.mjs";
 import { shakeToken, clearAllTokenShakes } from "./services/TokenShakeService.mjs";
@@ -84,6 +85,14 @@ export const BLOODSHED_SETTINGS_GROUPS = [
         ]
     },
     {
+        title: "Performance",
+        icon: "fas fa-gauge-high",
+        keys: [
+            SETTINGS.PERFORMANCE_MODE,
+            "performanceCheckMenu"
+        ]
+    },
+    {
         title: "Scene Maintenance",
         icon: "fas fa-broom",
         keys: ["clearSplatterMenu"]
@@ -115,6 +124,104 @@ export function getSetting(key) {
 /** @type {Array<{onSettingsPreview?: Function, onSettingsClose?: Function}>} */
 let _boundControllers = [];
 
+export const BLOODSHED_PROFILE_KEYS = [
+    SETTINGS.SPLATTER_INTENSITY,
+    SETTINGS.MORE_BLOOD_ENABLED,
+    SETTINGS.MOVEMENT_TRAILS_ENABLED,
+    SETTINGS.TOKEN_MARKS_ENABLED,
+    SETTINGS.TOKEN_SHAKE_ENABLED,
+    SETTINGS.DEATH_DESATURATION_ENABLED,
+    SETTINGS.SCREEN_SHAKE_ENABLED,
+    SETTINGS.AOE_SHAKE_ENABLED,
+    SETTINGS.DAMAGE_VIGNETTE_ENABLED,
+    SETTINGS.NEAR_DEATH_SENSORY_ENABLED
+];
+
+const PROFILE_KEY_LABELS = {
+    [SETTINGS.SPLATTER_INTENSITY]: "Splatter Scale",
+    [SETTINGS.MORE_BLOOD_ENABLED]: "More Blood",
+    [SETTINGS.MOVEMENT_TRAILS_ENABLED]: "Wounded Movement Trails",
+    [SETTINGS.TOKEN_MARKS_ENABLED]: "Token Wounds & Scars",
+    [SETTINGS.TOKEN_SHAKE_ENABLED]: "Token Impact Shake",
+    [SETTINGS.DEATH_DESATURATION_ENABLED]: "Desaturate Defeated Tokens",
+    [SETTINGS.SCREEN_SHAKE_ENABLED]: "Impact Screen Shake",
+    [SETTINGS.AOE_SHAKE_ENABLED]: "AoE Blast Wave Shake",
+    [SETTINGS.DAMAGE_VIGNETTE_ENABLED]: "Damage Flash Vignette",
+    [SETTINGS.NEAR_DEATH_SENSORY_ENABLED]: "Near-Death Sensory State"
+};
+
+const SPLATTER_SCALE_LABELS = {
+    [SPLATTER_INTENSITY.GROUNDED]: "Grounded",
+    [SPLATTER_INTENSITY.VISCERAL]: "Visceral",
+    [SPLATTER_INTENSITY.CINEMATIC]: "Cinematic"
+};
+
+export const BLOODSHED_QUICK_SETUP_PROFILES = [
+    {
+        id: "lightweight",
+        label: "Lightweight",
+        icon: "fas fa-feather",
+        desc: "Grounded floor stains and token wounds. No camera shake, trails, or near-death effects.",
+        values: {
+            [SETTINGS.SPLATTER_INTENSITY]: SPLATTER_INTENSITY.GROUNDED,
+            [SETTINGS.MORE_BLOOD_ENABLED]: false,
+            [SETTINGS.MOVEMENT_TRAILS_ENABLED]: false,
+            [SETTINGS.TOKEN_MARKS_ENABLED]: true,
+            [SETTINGS.TOKEN_SHAKE_ENABLED]: false,
+            [SETTINGS.DEATH_DESATURATION_ENABLED]: true,
+            [SETTINGS.SCREEN_SHAKE_ENABLED]: false,
+            [SETTINGS.AOE_SHAKE_ENABLED]: false,
+            [SETTINGS.DAMAGE_VIGNETTE_ENABLED]: true,
+            [SETTINGS.NEAR_DEATH_SENSORY_ENABLED]: false
+        }
+    },
+    {
+        id: "standard",
+        label: "Standard",
+        icon: "fas fa-droplet",
+        desc: "The default mix: visceral splatter, trails, token recoil, camera impacts, and near-death effects.",
+        values: {
+            [SETTINGS.SPLATTER_INTENSITY]: SPLATTER_INTENSITY.VISCERAL,
+            [SETTINGS.MORE_BLOOD_ENABLED]: false,
+            [SETTINGS.MOVEMENT_TRAILS_ENABLED]: true,
+            [SETTINGS.TOKEN_MARKS_ENABLED]: true,
+            [SETTINGS.TOKEN_SHAKE_ENABLED]: true,
+            [SETTINGS.DEATH_DESATURATION_ENABLED]: true,
+            [SETTINGS.SCREEN_SHAKE_ENABLED]: true,
+            [SETTINGS.AOE_SHAKE_ENABLED]: true,
+            [SETTINGS.DAMAGE_VIGNETTE_ENABLED]: true,
+            [SETTINGS.NEAR_DEATH_SENSORY_ENABLED]: true
+        }
+    },
+    {
+        id: "cinematic",
+        label: "Cinematic",
+        icon: "fas fa-film",
+        desc: "Cinematic reach with More Blood and every impact effect on.",
+        values: {
+            [SETTINGS.SPLATTER_INTENSITY]: SPLATTER_INTENSITY.CINEMATIC,
+            [SETTINGS.MORE_BLOOD_ENABLED]: true,
+            [SETTINGS.MOVEMENT_TRAILS_ENABLED]: true,
+            [SETTINGS.TOKEN_MARKS_ENABLED]: true,
+            [SETTINGS.TOKEN_SHAKE_ENABLED]: true,
+            [SETTINGS.DEATH_DESATURATION_ENABLED]: true,
+            [SETTINGS.SCREEN_SHAKE_ENABLED]: true,
+            [SETTINGS.AOE_SHAKE_ENABLED]: true,
+            [SETTINGS.DAMAGE_VIGNETTE_ENABLED]: true,
+            [SETTINGS.NEAR_DEATH_SENSORY_ENABLED]: true
+        }
+    }
+];
+
+function _formatProfileCell(key, value) {
+    if (key === SETTINGS.SPLATTER_INTENSITY) {
+        return { text: SPLATTER_SCALE_LABELS[value] ?? String(value), cssClass: "value" };
+    }
+    const fallback = game.ionrift?.library?.ModuleConfigProfiles?.formatCellDefault;
+    if (typeof fallback === "function") return fallback(key, value);
+    return { text: value ? "On" : "Off", cssClass: value ? "on" : "off" };
+}
+
 /**
  * Build the ModuleConfigProfiles descriptor for Ionrift Bloodshed.
  * @returns {object}
@@ -124,6 +231,14 @@ export function buildBloodshedProfileConfig() {
         moduleId: MODULE_ID,
         moduleLabel: MODULE_LABEL,
         anchorKey: SETTINGS.SPLATTER_ENABLED,
+        quickSetup: {
+            title: "Quick Setup",
+            subtitle: "World presets for how much blood and camera impact everyone sees. Players can still opt out of shake and near-death effects.",
+            profiles: BLOODSHED_QUICK_SETUP_PROFILES,
+            profileKeys: BLOODSHED_PROFILE_KEYS,
+            keyLabels: PROFILE_KEY_LABELS,
+            formatCell: _formatProfileCell
+        },
         groups: BLOODSHED_SETTINGS_GROUPS
     };
 }
@@ -268,7 +383,7 @@ export function registerSettings() {
 
     game.settings.register(MODULE_ID, SETTINGS.NEAR_DEATH_SENSORY_ENABLED, {
         name: "Near-Death Sensory State",
-        hint: "Trigger a brief peripheral tunnel blur, camera sway, and muffled heartbeat when dropping into critical health (25% HP or below), then settle into a calm edge frame that re-pulses briefly on the combatant's turn.",
+        hint: "Brief tunnel blur, camera sway, and muffled heartbeat when a combatant drops to 25% HP or below, then a calm edge frame that pulses on their turn.",
         scope: "world",
         config: true,
         restricted: true,
@@ -321,7 +436,38 @@ export function registerSettings() {
         onChange: val => { if (!val) clearSensoryState(); }
     });
 
-    // ── 5. Scene Maintenance ─────────────────────────────────
+    // ── 5. Performance ───────────────────────────────────────
+    game.settings.register(MODULE_ID, SETTINGS.PERFORMANCE_MODE, {
+        name: "Effects Quality",
+        hint: "Reduced drops the near-death blur and sway, halves camera shake, caps live droplets, and uses a lighter floor layer. Stains still match other players.",
+        scope: "client",
+        config: true,
+        type: String,
+        choices: {
+            [PERFORMANCE_MODE.FULL]: "Full",
+            [PERFORMANCE_MODE.REDUCED]: "Reduced"
+        },
+        default: PERFORMANCE_MODE.FULL,
+        onChange: () => {
+            clearSensoryState();
+            if (globalThis.canvas?.ready && typeof globalThis.canvas.draw === "function") {
+                globalThis.canvas.draw();
+            }
+        }
+    });
+
+    if (typeof game.settings?.registerMenu === "function") {
+        game.settings.registerMenu(MODULE_ID, "performanceCheckMenu", {
+            name: "Performance Check",
+            label: "Run Performance Check",
+            hint: "Plays test effects on this screen for a few seconds and reports frame times. Nothing is added to the scene.",
+            icon: "fas fa-gauge-high",
+            type: PerformanceCheckApp,
+            restricted: false
+        });
+    }
+
+    // ── 6. Scene Maintenance ─────────────────────────────────
     if (typeof game.settings?.registerMenu === "function") {
         game.settings.registerMenu(MODULE_ID, "clearSplatterMenu", {
             name: "Clear Splatter Decals",

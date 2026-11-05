@@ -104,7 +104,7 @@ import {
     _beginLethalOverlayHold
 } from "./controller/TokenDeathEffectsHelper.mjs";
 import {
-    _sceneHistoryWriteQueues,
+    _resetSceneHistoryWrites,
     _appliedHistorySeeds,
     _recentTrailTokens,
     _ensureDsnObserver,
@@ -177,7 +177,7 @@ export class SplatterController {
             _recentHitKeys.clear();
             _lastExplicitHitId.clear();
             _lastDamageHookSource.clear();
-            _sceneHistoryWriteQueues.clear();
+            _resetSceneHistoryWrites();
             _preUpdateHp.clear();
             _knownActorHp.clear();
             _preMoveTokenPos.clear();
