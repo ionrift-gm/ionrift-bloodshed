@@ -277,6 +277,23 @@ export function syncTokenWaterLeak(tokenOrId, explicitWaterZones = null) {
 
     const doc = token.document ?? token;
     const actor = token.actor ?? doc?.actor ?? null;
+    const waterMgr = globalThis.game?.ionrift?.waterManager ?? globalThis.WaterManager ?? null;
+    const elevation = Number(doc?.elevation ?? token?.elevation ?? 0) || 0;
+    const noRipple = Boolean(doc?.getFlag?.("ionrift-waterline", "noRipple") ?? doc?.flags?.["ionrift-waterline"]?.noRipple);
+    const cannotInteractWithWater = elevation > 0
+        || noRipple
+        || (typeof waterMgr?.canTokenInteractWithWater === "function" && !waterMgr.canTokenInteractWithWater(doc))
+        || Boolean(globalThis.game?.ionrift?.library?.isFlyingCreature?.(token));
+    if (cannotInteractWithWater) {
+        _cancelTokenWaterWashoff(tokenId);
+        for (let i = _activeShoreSeepages.length - 1; i >= 0; i--) {
+            if (_activeShoreSeepages[i]?.isTokenLeak && _activeShoreSeepages[i]?.tokenId === tokenId) {
+                _activeShoreSeepages.splice(i, 1);
+            }
+        }
+        return;
+    }
+
     const palette = resolvePalette(resolveBiologyKey(actor));
     const gridSize = canvas?.grid?.size ?? 100;
     const w = token.w ?? token.bounds?.width ?? ((doc?.width ?? 1) * gridSize);
