@@ -34,10 +34,10 @@ import {
 export function _renderFlightLayer() {
     const _flightLayer = splatterState.flightLayer;
     const _flightPoolLayer = splatterState.flightPoolLayer;
-    if (!_flightLayer) return;
+    if (!_flightLayer || _flightLayer.destroyed || ("geometry" in _flightLayer && !_flightLayer.geometry)) return;
     ensureGraphicsCompat(_flightLayer);
     _flightLayer.clear();
-    if (_flightPoolLayer) {
+    if (_flightPoolLayer && !_flightPoolLayer.destroyed && (!("geometry" in _flightPoolLayer) || _flightPoolLayer.geometry)) {
         ensureGraphicsCompat(_flightPoolLayer);
         _flightPoolLayer.clear();
         _flightLayer._poolGfx = _flightPoolLayer;

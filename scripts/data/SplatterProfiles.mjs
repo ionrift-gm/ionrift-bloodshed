@@ -433,14 +433,14 @@ export function resolveBiologyKey(actor) {
 
     const hasAny = list => list.some(k => tokens.has(k));
 
-    // 1. Intangible / incorporeal spirits & elementals produce neither blood nor solid shrapnel
-    if (hasAny(["ghost", "wraith", "specter", "spectre", "banshee", "poltergeist", "shadow", "spirit", "incorporeal", "ethereal", "elemental", "inanimate"])) {
-        return "incorporeal";
+    // 1. Constructs, animated armor, golems, and solid metal/earth/stone elementals -> Dry obsidian/slag shrapnel & metallic scratches
+    if (hasAny(["construct", "golem", "automaton", "clockwork", "warforged", "modron", "animated", "statue", "gargoyle", "metal", "ferrous", "iron", "steel", "earth", "stone", "rock", "crystal", "mineral"])) {
+        return "construct";
     }
 
-    // 2. Constructs & Animated Armor / Golems -> Dry obsidian/slag shrapnel & metallic scratches
-    if (hasAny(["construct", "golem", "automaton", "clockwork", "warforged", "modron", "animated", "statue", "gargoyle"])) {
-        return "construct";
+    // 2. Intangible / incorporeal spirits & fluid/gaseous/energy elementals produce neither blood nor solid shrapnel
+    if (hasAny(["ghost", "wraith", "specter", "spectre", "banshee", "poltergeist", "shadow", "spirit", "incorporeal", "ethereal", "elemental", "inanimate"])) {
+        return "incorporeal";
     }
 
     // 3. Skeletal / Bone Undead -> Dry bone/charred shrapnel & fracture cracks

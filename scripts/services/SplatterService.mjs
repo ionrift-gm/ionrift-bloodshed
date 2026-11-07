@@ -113,10 +113,10 @@ export function spawnSplatter(opts) {
     if (!opts || typeof opts.x !== "number" || typeof opts.y !== "number") return;
     if (splatterState.stampCount >= MAX_STAMPS_PER_SCENE) return;
 
-    if (!splatterState.renderTexture || splatterState.decalSprite?.destroyed || !splatterState.decalSprite?.parent) {
+    if (!splatterState.renderTexture || splatterState.renderTexture.destroyed) {
         destroySplatter();
-        _initLayers();
     }
+    _initLayers();
     if (!splatterState.renderTexture) return;
 
     const tokElev = opts.elevation
@@ -291,10 +291,10 @@ export function spawnTrailSegment(opts) {
     if (!opts || !Array.isArray(opts.points) || opts.points.length < 2) return;
     if (splatterState.stampCount >= MAX_STAMPS_PER_SCENE) return;
 
-    if (!splatterState.renderTexture || splatterState.decalSprite?.destroyed || !splatterState.decalSprite?.parent) {
+    if (!splatterState.renderTexture || splatterState.renderTexture.destroyed) {
         destroySplatter();
-        _initLayers();
     }
+    _initLayers();
     if (!splatterState.renderTexture) return;
 
     const tokElev = opts.elevation
@@ -379,10 +379,10 @@ export function spawnTrailSegment(opts) {
  */
 export function bakeHistoryBatch(events, options = {}) {
     if (!Array.isArray(events) || !events.length) return;
-    if (!splatterState.renderTexture || splatterState.decalSprite?.destroyed || !splatterState.decalSprite?.parent) {
+    if (!splatterState.renderTexture || splatterState.renderTexture.destroyed) {
         destroySplatter();
-        _initLayers();
     }
+    _initLayers();
     if (!splatterState.renderTexture || !canvas?.app?.renderer) return;
 
     syncSplatterLayerElevation(options.levelElevation ?? null, null);
@@ -550,6 +550,32 @@ export function bakeHistoryBatch(events, options = {}) {
     }
 }
 
+function _safeClearLayerGfx(gfx) {
+    if (!gfx || gfx.destroyed) return;
+    if ("geometry" in gfx && !gfx.geometry) return;
+    try {
+        gfx.clear?.();
+    } catch {
+        // Ignore clear on destroyed PIXI.Graphics
+    }
+}
+
+function _safeDestroyLayerObj(obj, destroyTex = false) {
+    if (!obj) return;
+    try {
+        obj.parent?.removeChild?.(obj);
+    } catch {
+        // Ignore parent removal errors
+    }
+    if (obj.destroyed) return;
+    try {
+        if (destroyTex) obj.destroy?.(true);
+        else obj.destroy?.();
+    } catch {
+        // Ignore double-destroy errors
+    }
+}
+
 /**
  * Clear all floor decals and token marks by wiping the scene RenderTexture and token overlays.
  */
@@ -561,13 +587,13 @@ export function clearDecals() {
     _activeShoreRunoffs.length = 0;
     _activeShoreSeepages.length = 0;
     _activeWaterWashoffs.clear();
-    if (splatterState.waterLayer) splatterState.waterLayer.clear();
-    if (splatterState.flightPoolLayer) splatterState.flightPoolLayer.clear();
-    if (splatterState.flightLayer) splatterState.flightLayer.clear();
-    if (splatterState.renderTexture && canvas?.app?.renderer) {
+    _safeClearLayerGfx(splatterState.waterLayer);
+    _safeClearLayerGfx(splatterState.flightPoolLayer);
+    _safeClearLayerGfx(splatterState.flightLayer);
+    if (splatterState.renderTexture && !splatterState.renderTexture.destroyed && canvas?.app?.renderer) {
         const empty = new PIXI.Graphics();
         _renderToTexture(canvas.app.renderer, empty, splatterState.renderTexture, true);
-        if (splatterState.poolRenderTexture) {
+        if (splatterState.poolRenderTexture && !splatterState.poolRenderTexture.destroyed) {
             _renderToTexture(canvas.app.renderer, empty, splatterState.poolRenderTexture, true);
         }
         empty.destroy();
@@ -590,39 +616,34 @@ export function destroySplatter() {
     splatterState.stampCount = 0;
     clearTokenMarks();
     if (splatterState.waterLayer) {
-        splatterState.waterLayer.clear();
-        splatterState.waterLayer.parent?.removeChild?.(splatterState.waterLayer);
-        splatterState.waterLayer.destroy();
+        _safeClearLayerGfx(splatterState.waterLayer);
+        _safeDestroyLayerObj(splatterState.waterLayer);
         splatterState.waterLayer = null;
     }
     if (splatterState.flightPoolLayer) {
-        splatterState.flightPoolLayer.clear();
-        splatterState.flightPoolLayer.parent?.removeChild?.(splatterState.flightPoolLayer);
-        splatterState.flightPoolLayer.destroy();
+        _safeClearLayerGfx(splatterState.flightPoolLayer);
+        _safeDestroyLayerObj(splatterState.flightPoolLayer);
         splatterState.flightPoolLayer = null;
     }
     if (splatterState.flightLayer) {
-        splatterState.flightLayer.clear();
-        splatterState.flightLayer.parent?.removeChild(splatterState.flightLayer);
-        splatterState.flightLayer.destroy();
+        _safeClearLayerGfx(splatterState.flightLayer);
+        _safeDestroyLayerObj(splatterState.flightLayer);
         splatterState.flightLayer = null;
     }
     if (splatterState.poolSprite) {
-        splatterState.poolSprite.parent?.removeChild?.(splatterState.poolSprite);
-        splatterState.poolSprite.destroy();
+        _safeDestroyLayerObj(splatterState.poolSprite);
         splatterState.poolSprite = null;
     }
     if (splatterState.decalSprite) {
-        splatterState.decalSprite.parent?.removeChild(splatterState.decalSprite);
-        splatterState.decalSprite.destroy();
+        _safeDestroyLayerObj(splatterState.decalSprite);
         splatterState.decalSprite = null;
     }
     if (splatterState.poolRenderTexture) {
-        splatterState.poolRenderTexture.destroy(true);
+        _safeDestroyLayerObj(splatterState.poolRenderTexture, true);
         splatterState.poolRenderTexture = null;
     }
     if (splatterState.renderTexture) {
-        splatterState.renderTexture.destroy(true);
+        _safeDestroyLayerObj(splatterState.renderTexture, true);
         splatterState.renderTexture = null;
     }
     _unbindTicker();
@@ -682,9 +703,9 @@ function _tick() {
         && !_activeShoreSeepages.length
         && !_activeWaterWashoffs.size
     ) {
-        if (splatterState.waterLayer) splatterState.waterLayer.clear();
-        if (splatterState.flightPoolLayer) splatterState.flightPoolLayer.clear();
-        if (splatterState.flightLayer) splatterState.flightLayer.clear();
+        _safeClearLayerGfx(splatterState.waterLayer);
+        _safeClearLayerGfx(splatterState.flightPoolLayer);
+        _safeClearLayerGfx(splatterState.flightLayer);
         _unbindTicker();
         return;
     }
@@ -736,8 +757,8 @@ function _tick() {
         || _activeWaterWashoffs.size > 0
     ) {
         _stepWaterAndShoreEffects(now, dtScale, elapsedMs);
-    } else if (splatterState.waterLayer) {
-        splatterState.waterLayer.clear();
+    } else {
+        _safeClearLayerGfx(splatterState.waterLayer);
     }
 
     _renderFlightLayer();
@@ -751,9 +772,9 @@ function _tick() {
         && !_activeShoreSeepages.length
         && !_activeWaterWashoffs.size
     ) {
-        if (splatterState.waterLayer) splatterState.waterLayer.clear();
-        if (splatterState.flightPoolLayer) splatterState.flightPoolLayer.clear();
-        if (splatterState.flightLayer) splatterState.flightLayer.clear();
+        _safeClearLayerGfx(splatterState.waterLayer);
+        _safeClearLayerGfx(splatterState.flightPoolLayer);
+        _safeClearLayerGfx(splatterState.flightLayer);
         _unbindTicker();
     }
 }

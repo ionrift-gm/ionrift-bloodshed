@@ -96,7 +96,7 @@ export function decayWoundRecords(wounds, steps = 1) {
  * @param {number|null} [maxHp=null]
  * @returns {Array<Object>}
  */
-export function reduceWoundRecordsForHealing(wounds, healAmount = 1, maxHp = null) {
+export function reduceWoundRecordsForHealing(wounds, healAmount = 1, maxHp = null, options = {}) {
     if (!Array.isArray(wounds) || wounds.length === 0) return [];
     const ratio = (typeof maxHp === "number" && maxHp > 0 && typeof healAmount === "number" && healAmount > 0)
         ? (healAmount / maxHp)
@@ -106,20 +106,31 @@ export function reduceWoundRecordsForHealing(wounds, healAmount = 1, maxHp = nul
     const remaining = wounds.slice(removeCount).map(w => ({ ...w, dried: true }));
 
     if (remaining.length > 0) {
-        const rank = {
-            [HIT_WEIGHT.GRAZE]: 0,
-            [HIT_WEIGHT.STANDARD]: 1,
-            [HIT_WEIGHT.HEAVY]: 2,
-            [HIT_WEIGHT.CRITICAL]: 3
-        };
-        let heaviestIdx = 0;
-        for (let i = 1; i < remaining.length; i++) {
-            if ((rank[remaining[i].wt] ?? 1) >= (rank[remaining[heaviestIdx].wt] ?? 1)) {
-                heaviestIdx = i;
+        if (options?.fullHeal) {
+            for (const w of remaining) {
+                const curWt = w.wt || HIT_WEIGHT.STANDARD;
+                if (curWt === HIT_WEIGHT.CRITICAL || curWt === HIT_WEIGHT.HEAVY) {
+                    w.wt = HIT_WEIGHT.GRAZE;
+                } else {
+                    w.wt = stepDownWoundWeight(curWt) || HIT_WEIGHT.GRAZE;
+                }
             }
+        } else {
+            const rank = {
+                [HIT_WEIGHT.GRAZE]: 0,
+                [HIT_WEIGHT.STANDARD]: 1,
+                [HIT_WEIGHT.HEAVY]: 2,
+                [HIT_WEIGHT.CRITICAL]: 3
+            };
+            let heaviestIdx = 0;
+            for (let i = 1; i < remaining.length; i++) {
+                if ((rank[remaining[i].wt] ?? 1) >= (rank[remaining[heaviestIdx].wt] ?? 1)) {
+                    heaviestIdx = i;
+                }
+            }
+            const curWt = remaining[heaviestIdx].wt || HIT_WEIGHT.STANDARD;
+            remaining[heaviestIdx].wt = stepDownWoundWeight(curWt) || HIT_WEIGHT.GRAZE;
         }
-        const curWt = remaining[heaviestIdx].wt || HIT_WEIGHT.STANDARD;
-        remaining[heaviestIdx].wt = stepDownWoundWeight(curWt) || HIT_WEIGHT.GRAZE;
     }
 
     return remaining;
@@ -129,7 +140,8 @@ export function reduceWoundRecordsForHealing(wounds, healAmount = 1, maxHp = nul
  * Clean an array of wound records for a Short Rest (partial clean) or Long Rest (full clean).
  * - Long Rest: removes 100% of wounds.
  * - Short Rest: removes the oldest half of wounds, downgrades remaining wounds by one tier,
- *   and converts them to dried battle stains (`dried: true`).
+ *   and converts them to dried battle stains (`dried: true`), retaining at least 1 dried stain
+ *   until a Long Rest (camp) or water washoff.
  * @param {Array<Object>} wounds
  * @param {"short"|"long"} [restType="long"]
  * @returns {Array<Object>}
@@ -144,14 +156,11 @@ export function cleanWoundRecordsForRest(wounds, restType = "long") {
             only.wt = HIT_WEIGHT.STANDARD;
             return [only];
         }
-        if (only.wt === HIT_WEIGHT.HEAVY) {
-            only.wt = HIT_WEIGHT.GRAZE;
-            return [only];
-        }
-        return [];
+        only.wt = HIT_WEIGHT.GRAZE;
+        return [only];
     }
 
-    const removeCount = Math.ceil(wounds.length / 2);
+    const removeCount = Math.min(Math.ceil(wounds.length / 2), wounds.length - 1);
     const remaining = wounds.slice(removeCount).map(w => {
         const copy = { ...w, dried: true };
         const downgraded = stepDownWoundWeight(copy.wt || HIT_WEIGHT.STANDARD);
@@ -333,7 +342,7 @@ export function mopUpActorWoundsForHealing(actor, token = null, healAmount = 1, 
         return [];
     }
 
-    const reduced = reduceWoundRecordsForHealing(current, healAmount, maxHp);
+    const reduced = reduceWoundRecordsForHealing(current, healAmount, maxHp, options);
     if (_canWriteActorFlag(target)) {
         _writeFlag(target, FLAGS.ACTOR_WOUNDS, reduced);
     }
@@ -449,7 +458,7 @@ export function syncTokenWounds(token, options = {}) {
     }
 
     const expectedKeys = wounds.map(w => `${w.seed}:${w.wt || HIT_WEIGHT.STANDARD}${w.dried ? ":dried" : ""}`);
-    const existingKeys = getTokenOverlayStampKeys(token.id);
+    const existingKeys = getTokenOverlayStampKeys(token);
     if (existingKeys) {
         const matches = existingKeys.size === expectedKeys.length
             && expectedKeys.every(k => existingKeys.has(k));

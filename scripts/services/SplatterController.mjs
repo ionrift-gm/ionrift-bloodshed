@@ -34,6 +34,7 @@ import {
     syncTokenOverlayRotation
 } from "./SplatterService.mjs";
 import {
+    getActorWounds,
     hasManagedActorWounds,
     recordActorWound,
     cleanActorWounds,
@@ -199,6 +200,7 @@ export class SplatterController {
             _snapshotTokenState(token, { overwriteHp: true, overwritePos: true });
             _syncTokenDeathDesaturation(token);
             if (_isEnabled()) {
+                syncSplatterLayerElevation();
                 if (hasManagedActorWounds(token)) {
                     syncTokenWounds(token, {
                         enableTokenMarks: _isTokenMarksEnabled(),
@@ -373,13 +375,27 @@ export class SplatterController {
             if (newHp > prevHp) {
                 evaluateActorSensoryTransition(actor, targetToken, prevHp, newHp, maxHp);
                 if (_isEnabled()) {
+                    const isFullHeal = typeof maxHp === "number" && maxHp > 0 && newHp >= maxHp;
                     mopUpActorWoundsForHealing(actor, targetToken, newHp - prevHp, maxHp, {
                         enableTokenMarks: _isTokenMarksEnabled(),
-                        moreBlood: _isMoreBloodEnabled()
+                        moreBlood: _isMoreBloodEnabled(),
+                        fullHeal: isFullHeal,
+                        force: isFullHeal
                     });
                     if (targetToken) syncTokenWaterLeak(targetToken);
                 }
                 return;
+            }
+            if (typeof maxHp === "number" && maxHp > 0 && newHp >= maxHp && _isEnabled()) {
+                const wounds = getActorWounds(actor, targetToken);
+                if (wounds.some(w => !w?.dried || w?.wt === "critical" || w?.wt === "heavy")) {
+                    mopUpActorWoundsForHealing(actor, targetToken, Math.max(1, maxHp), maxHp, {
+                        enableTokenMarks: _isTokenMarksEnabled(),
+                        moreBlood: _isMoreBloodEnabled(),
+                        fullHeal: true,
+                        force: true
+                    });
+                }
             }
             if (newHp === prevHp) return;
 
@@ -596,13 +612,35 @@ export class SplatterController {
             const optList = Array.isArray(rawOpts)
                 ? rawOpts
                 : (rawOpts instanceof Set ? [...rawOpts] : []);
+            const flavorStr = String(msg.flavor ?? "");
             const isTreatWounds = optList.some(o => String(o).includes("action:treat-wounds"))
-                || /\btreat\s+wounds\b/i.test(String(msg.flavor ?? ""));
+                || /\btreat\s+wounds\b/i.test(flavorStr);
             if (!isTreatWounds) return;
 
-            const actor = msg.actor
-                ?? msg.speakerActor
-                ?? (msg.speaker?.actor ? game?.actors?.get?.(msg.speaker.actor) : null);
+            const outcome = msg.flags?.pf2e?.context?.outcome;
+            if (outcome === "failure" || outcome === "criticalFailure") return;
+            const dcMatch = flavorStr.match(/\bDC\s*(\d+)/i);
+            const rollTotal = msg.rolls?.[0]?.total;
+            if (dcMatch && typeof rollTotal === "number" && rollTotal < Number(dcMatch[1])) return;
+
+            let actor = null;
+            const targetActorUuid = msg.flags?.pf2e?.context?.target?.actor;
+            if (typeof targetActorUuid === "string" && game?.actors?.get) {
+                const targetId = targetActorUuid.split(".").pop();
+                actor = game.actors.get(targetId) ?? null;
+            }
+            if (!actor && game?.actors) {
+                const parenMatch = flavorStr.match(/treat\s+wounds\s*\(\s*([^,)]+)/i);
+                if (parenMatch) {
+                    const patientName = parenMatch[1].trim().toLowerCase();
+                    actor = game.actors.find?.(a => a.name?.toLowerCase() === patientName || a.name?.toLowerCase()?.startsWith(patientName)) ?? null;
+                }
+            }
+            if (!actor) {
+                actor = msg.actor
+                    ?? msg.speakerActor
+                    ?? (msg.speaker?.actor ? game?.actors?.get?.(msg.speaker.actor) : null);
+            }
             if (actor) {
                 cleanActorWounds(actor, "short", {
                     enableTokenMarks: _isTokenMarksEnabled(),

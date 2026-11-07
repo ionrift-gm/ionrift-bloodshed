@@ -371,6 +371,32 @@ export function mopUpTokenOverlayMarks(token, maxToRemove = 2) {
     syncTokenWaterLeak(token);
 }
 
+function _safeClearGfx(gfx) {
+    if (!gfx || gfx.destroyed) return;
+    if ("geometry" in gfx && !gfx.geometry) return;
+    try {
+        gfx.clear?.();
+    } catch {
+        // Ignore clear on partially torn-down PIXI.Graphics
+    }
+}
+
+function _safeDestroyObj(obj, destroyTex = false) {
+    if (!obj) return;
+    try {
+        obj.parent?.removeChild?.(obj);
+    } catch {
+        // Ignore parent removal errors
+    }
+    if (obj.destroyed) return;
+    try {
+        if (destroyTex) obj.destroy?.(true);
+        else obj.destroy?.();
+    } catch {
+        // Ignore double-destroy errors
+    }
+}
+
 /**
  * Clear the wound/scar overlay on a single token by Token or token ID.
  * @param {Token|string} tokenOrId
@@ -392,17 +418,13 @@ export function clearTokenOverlay(tokenOrId) {
 
     const entry = _tokenOverlays.get(tokenId);
     if (!entry) return;
-    entry.dripGfx?.clear?.();
-    entry.dripGfx?.parent?.removeChild?.(entry.dripGfx);
-    entry.dripGfx?.destroy?.();
-    entry.poolSprite?.parent?.removeChild?.(entry.poolSprite);
-    entry.poolSprite?.destroy?.();
-    entry.sprite?.parent?.removeChild?.(entry.sprite);
-    entry.sprite?.destroy?.();
-    entry.mask?.parent?.removeChild?.(entry.mask);
-    entry.mask?.destroy?.();
-    entry.poolRt?.destroy?.(true);
-    entry.rt?.destroy?.(true);
+    _safeClearGfx(entry.dripGfx);
+    _safeDestroyObj(entry.dripGfx);
+    _safeDestroyObj(entry.poolSprite);
+    _safeDestroyObj(entry.sprite);
+    _safeDestroyObj(entry.mask);
+    _safeDestroyObj(entry.poolRt, true);
+    _safeDestroyObj(entry.rt, true);
     _tokenOverlays.delete(tokenId);
 }
 
@@ -412,10 +434,23 @@ export function clearTokenOverlay(tokenOrId) {
  * @returns {Set<string>|null}
  */
 export function getTokenOverlayStampKeys(tokenOrId) {
+    const token = typeof tokenOrId === "string"
+        ? (canvas?.tokens?.get?.(tokenOrId) ?? canvas?.tokens?.placeables?.find?.(t => t.id === tokenOrId) ?? null)
+        : (tokenOrId?.object ?? tokenOrId);
     const tokenId = typeof tokenOrId === "string" ? tokenOrId : tokenOrId?.id;
     if (!tokenId) return null;
     const entry = _tokenOverlays.get(tokenId);
     if (!entry || entry.sprite?.destroyed) return null;
+    if (
+        token
+        && typeof token.addChild === "function"
+        && (
+            entry.sprite?.parent !== token
+            || (Array.isArray(token.children) && !token.children.includes(entry.sprite))
+        )
+    ) {
+        return null;
+    }
     return entry.stampedKeys instanceof Set ? entry.stampedKeys : null;
 }
 
@@ -431,17 +466,13 @@ export function clearTokenMarks() {
         }
     }
     for (const [, entry] of _tokenOverlays) {
-        entry.dripGfx?.clear?.();
-        entry.dripGfx?.parent?.removeChild?.(entry.dripGfx);
-        entry.dripGfx?.destroy?.();
-        entry.poolSprite?.parent?.removeChild?.(entry.poolSprite);
-        entry.poolSprite?.destroy?.();
-        entry.sprite?.parent?.removeChild?.(entry.sprite);
-        entry.sprite?.destroy?.();
-        entry.mask?.parent?.removeChild?.(entry.mask);
-        entry.mask?.destroy?.();
-        entry.poolRt?.destroy?.(true);
-        entry.rt?.destroy?.(true);
+        _safeClearGfx(entry.dripGfx);
+        _safeDestroyObj(entry.dripGfx);
+        _safeDestroyObj(entry.poolSprite);
+        _safeDestroyObj(entry.sprite);
+        _safeDestroyObj(entry.mask);
+        _safeDestroyObj(entry.poolRt, true);
+        _safeDestroyObj(entry.rt, true);
     }
     _tokenOverlays.clear();
 }
@@ -710,12 +741,13 @@ function _ensureTokenOverlay(token, explicitRingRadius = null) {
         return existing;
     }
     if (existing) {
-        existing.dripGfx?.destroy?.();
-        existing.poolSprite?.destroy?.();
-        existing.sprite?.destroy?.();
-        existing.mask?.destroy?.();
-        existing.poolRt?.destroy?.(true);
-        existing.rt?.destroy?.(true);
+        _safeClearGfx(existing.dripGfx);
+        _safeDestroyObj(existing.dripGfx);
+        _safeDestroyObj(existing.poolSprite);
+        _safeDestroyObj(existing.sprite);
+        _safeDestroyObj(existing.mask);
+        _safeDestroyObj(existing.poolRt, true);
+        _safeDestroyObj(existing.rt, true);
         _tokenOverlays.delete(token.id);
     }
 

@@ -293,6 +293,9 @@ export function _resolveActiveLevelElevation(explicitElevation = null) {
  * @param {number|null} [tokenElevation=null]
  */
 export function syncSplatterLayerElevation(explicitElevation = null, tokenElevation = null) {
+    if (splatterState.renderTexture && !splatterState.renderTexture.destroyed) {
+        _attachLayersToCanvas();
+    }
     const floorElev = _resolveActiveLevelElevation(explicitElevation);
     const flightElev = (typeof tokenElevation === "number" && Number.isFinite(tokenElevation))
         ? Math.max(floorElev, tokenElevation)
@@ -331,17 +334,124 @@ export function shouldTokenSplatter(tokenOrDoc) {
     if (doc.getFlag?.(MODULE_ID, FLAGS.NO_SPLATTER)) return false;
 
     const actor = tokenOrDoc?.actor ?? doc?.actor;
-    const creatureType = resolveCreatureType(actor);
-    if (creatureType && INTANGIBLE_TYPES.has(creatureType)) return false;
-
     const bioKey = resolveBiologyKey(actor);
     if (bioKey === "incorporeal") return false;
+
+    const creatureType = resolveCreatureType(actor);
+    if (creatureType && INTANGIBLE_TYPES.has(creatureType) && bioKey !== "construct") return false;
 
     return true;
 }
 
+function _ensureLayerDisplayObjects() {
+    const baseElevation = _resolveActiveLevelElevation();
+
+    if (!splatterState.decalSprite || splatterState.decalSprite.destroyed || !splatterState.decalSprite.transform) {
+        splatterState.decalSprite = new PIXI.Sprite(splatterState.renderTexture);
+        splatterState.decalSprite.name = `${MODULE_ID}-decals`;
+        splatterState.decalSprite.position.set(splatterState.rtOrigin.x, splatterState.rtOrigin.y);
+        splatterState.decalSprite.alpha = 0.88;
+        splatterState.decalSprite.eventMode = "none";
+        splatterState.decalSprite.elevation = baseElevation;
+        splatterState.decalSprite.sortLayer = 350;
+        splatterState.decalSprite.sort = 999999;
+        splatterState.decalSprite.zIndex = 0;
+
+        splatterState.poolSprite = new PIXI.Sprite(splatterState.poolRenderTexture);
+        splatterState.poolSprite.name = `${MODULE_ID}-pool`;
+        splatterState.poolSprite.eventMode = "none";
+        if (typeof splatterState.decalSprite.addChild === "function") {
+            splatterState.decalSprite.addChild(splatterState.poolSprite);
+        }
+    }
+
+    if (!splatterState.waterLayer || splatterState.waterLayer.destroyed || !splatterState.waterLayer.transform) {
+        splatterState.waterLayer = ensureGraphicsCompat(new PIXI.Graphics());
+        splatterState.waterLayer.name = `${MODULE_ID}-water`;
+        splatterState.waterLayer.eventMode = "none";
+        splatterState.waterLayer.elevation = baseElevation;
+        splatterState.waterLayer.sortLayer = 345;
+        splatterState.waterLayer.sort = 999998;
+        splatterState.waterLayer.zIndex = -1;
+    }
+
+    if (!splatterState.flightLayer || splatterState.flightLayer.destroyed || !splatterState.flightLayer.transform) {
+        splatterState.flightLayer = ensureGraphicsCompat(new PIXI.Graphics());
+        splatterState.flightLayer.name = `${MODULE_ID}-flight`;
+        splatterState.flightLayer.eventMode = "none";
+        splatterState.flightLayer.elevation = baseElevation;
+        splatterState.flightLayer.sortLayer = 950;
+        splatterState.flightLayer.sort = 999999;
+        splatterState.flightLayer.zIndex = 100;
+
+        splatterState.flightPoolLayer = ensureGraphicsCompat(new PIXI.Graphics());
+        splatterState.flightPoolLayer.name = `${MODULE_ID}-flight-pool`;
+        splatterState.flightPoolLayer.eventMode = "none";
+        if (typeof splatterState.flightLayer.addChild === "function") {
+            splatterState.flightLayer.addChild(splatterState.flightPoolLayer);
+        }
+        splatterState.flightLayer._poolGfx = splatterState.flightPoolLayer;
+    }
+}
+
+function _attachLayersToCanvas() {
+    if (!splatterState.renderTexture || splatterState.renderTexture.destroyed) return;
+    _ensureLayerDisplayObjects();
+
+    const parent = canvas?.primary ?? canvas?.stage;
+    if (!parent || !splatterState.decalSprite || !splatterState.waterLayer || !splatterState.flightLayer) return;
+
+    const decalAttached = splatterState.decalSprite.parent === parent
+        && (!Array.isArray(parent.children) || parent.children.includes(splatterState.decalSprite));
+    const waterAttached = splatterState.waterLayer.parent === parent
+        && (!Array.isArray(parent.children) || parent.children.includes(splatterState.waterLayer));
+    const flightAttached = splatterState.flightLayer.parent === parent
+        && (!Array.isArray(parent.children) || parent.children.includes(splatterState.flightLayer));
+
+    if (decalAttached && waterAttached && flightAttached) return;
+
+    const baseElevation = _resolveActiveLevelElevation();
+    splatterState.decalSprite.elevation = baseElevation;
+    splatterState.waterLayer.elevation = baseElevation;
+    splatterState.flightLayer.elevation = baseElevation;
+
+    const tokenLayer = canvas.tokens;
+    if (tokenLayer && parent === canvas.stage && typeof parent.getChildIndex === "function") {
+        const idx = parent.getChildIndex(tokenLayer);
+        if (!waterAttached) parent.addChildAt(splatterState.waterLayer, Math.max(0, idx));
+        if (!decalAttached) parent.addChildAt(splatterState.decalSprite, Math.max(0, idx + 1));
+        if (!flightAttached) parent.addChild(splatterState.flightLayer);
+    } else {
+        let insertIdx = Array.isArray(parent.children) ? parent.children.length : 0;
+        if (Array.isArray(parent.children) && parent.children.length > 0) {
+            const firstAboveIdx = parent.children.findIndex(
+                c => (c?.sortLayer ?? 0) >= 500 || (canvas.primary?.foreground && c === canvas.primary.foreground)
+            );
+            if (firstAboveIdx >= 0) {
+                insertIdx = firstAboveIdx;
+            } else if (canvas.primary?.background) {
+                const bgIdx = parent.children.indexOf(canvas.primary.background);
+                if (bgIdx >= 0) insertIdx = bgIdx + 1;
+            }
+        }
+        if (typeof parent.addChildAt === "function" && Array.isArray(parent.children)) {
+            if (!waterAttached) parent.addChildAt(splatterState.waterLayer, Math.min(insertIdx, parent.children.length));
+            if (!decalAttached) parent.addChildAt(splatterState.decalSprite, Math.min(insertIdx + 1, parent.children.length));
+        } else {
+            if (!waterAttached) parent.addChild(splatterState.waterLayer);
+            if (!decalAttached) parent.addChild(splatterState.decalSprite);
+        }
+        if (!flightAttached) parent.addChild(splatterState.flightLayer);
+        parent.sortDirty = true;
+        if (typeof parent.sortChildren === "function") parent.sortChildren();
+    }
+}
+
 export function _initLayers() {
-    if (splatterState.renderTexture) return;
+    if (splatterState.renderTexture && !splatterState.renderTexture.destroyed) {
+        _attachLayersToCanvas();
+        return;
+    }
 
     const dims = canvas?.dimensions;
     if (!dims) return;
@@ -359,88 +469,13 @@ export function _initLayers() {
     );
     splatterState.renderTexture = PIXI.RenderTexture.create({ width: rtW, height: rtH, resolution });
     splatterState.poolRenderTexture = PIXI.RenderTexture.create({ width: rtW, height: rtH, resolution });
+    splatterState.decalSprite = null;
+    splatterState.poolSprite = null;
+    splatterState.waterLayer = null;
+    splatterState.flightLayer = null;
+    splatterState.flightPoolLayer = null;
 
-    splatterState.decalSprite = new PIXI.Sprite(splatterState.renderTexture);
-    splatterState.decalSprite.name = `${MODULE_ID}-decals`;
-    splatterState.decalSprite.position.set(splatterState.rtOrigin.x, splatterState.rtOrigin.y);
-    splatterState.decalSprite.alpha = 0.88;
-    splatterState.decalSprite.eventMode = "none";
-
-    splatterState.poolSprite = new PIXI.Sprite(splatterState.poolRenderTexture);
-    splatterState.poolSprite.name = `${MODULE_ID}-pool`;
-    splatterState.poolSprite.eventMode = "none";
-    if (typeof splatterState.decalSprite.addChild === "function") {
-        splatterState.decalSprite.addChild(splatterState.poolSprite);
-    }
-
-    const baseElevation = _resolveActiveLevelElevation();
-
-    // PrimaryCanvasGroup sorts children by elevation and sortLayer (SCENE = 0, TILES = 500, TOKENS = 700).
-    // Matching the active level's floor elevation and placing decals at sortLayer 350 keeps stains
-    // above map background & floor tiles and beneath token meshes across all scene levels.
-    splatterState.decalSprite.elevation = baseElevation;
-    splatterState.decalSprite.sortLayer = 350;
-    splatterState.decalSprite.sort = 999999;
-    splatterState.decalSprite.zIndex = 0;
-
-    splatterState.waterLayer = ensureGraphicsCompat(new PIXI.Graphics());
-    splatterState.waterLayer.name = `${MODULE_ID}-water`;
-    splatterState.waterLayer.eventMode = "none";
-    splatterState.waterLayer.elevation = baseElevation;
-    splatterState.waterLayer.sortLayer = 345;
-    splatterState.waterLayer.sort = 999998;
-    splatterState.waterLayer.zIndex = -1;
-
-    splatterState.flightLayer = ensureGraphicsCompat(new PIXI.Graphics());
-    splatterState.flightLayer.name = `${MODULE_ID}-flight`;
-    splatterState.flightLayer.eventMode = "none";
-    splatterState.flightLayer.elevation = baseElevation;
-    splatterState.flightLayer.sortLayer = 950;
-    splatterState.flightLayer.sort = 999999;
-    splatterState.flightLayer.zIndex = 100;
-
-    splatterState.flightPoolLayer = ensureGraphicsCompat(new PIXI.Graphics());
-    splatterState.flightPoolLayer.name = `${MODULE_ID}-flight-pool`;
-    splatterState.flightPoolLayer.eventMode = "none";
-    if (typeof splatterState.flightLayer.addChild === "function") {
-        splatterState.flightLayer.addChild(splatterState.flightPoolLayer);
-    }
-    splatterState.flightLayer._poolGfx = splatterState.flightPoolLayer;
-
-    const parent = canvas.primary ?? canvas.stage;
-    if (!parent) return;
-
-    const tokenLayer = canvas.tokens;
-    if (tokenLayer && parent === canvas.stage && typeof parent.getChildIndex === "function") {
-        const idx = parent.getChildIndex(tokenLayer);
-        parent.addChildAt(splatterState.waterLayer, Math.max(0, idx));
-        parent.addChildAt(splatterState.decalSprite, Math.max(0, idx + 1));
-        parent.addChild(splatterState.flightLayer);
-    } else {
-        // Insert above canvas.primary.background (and floor tiles) and below token meshes / foreground
-        let insertIdx = Array.isArray(parent.children) ? parent.children.length : 0;
-        if (Array.isArray(parent.children) && parent.children.length > 0) {
-            const firstAboveIdx = parent.children.findIndex(
-                c => (c?.sortLayer ?? 0) >= 500 || (canvas.primary?.foreground && c === canvas.primary.foreground)
-            );
-            if (firstAboveIdx >= 0) {
-                insertIdx = firstAboveIdx;
-            } else if (canvas.primary?.background) {
-                const bgIdx = parent.children.indexOf(canvas.primary.background);
-                if (bgIdx >= 0) insertIdx = bgIdx + 1;
-            }
-        }
-        if (typeof parent.addChildAt === "function" && Array.isArray(parent.children)) {
-            parent.addChildAt(splatterState.waterLayer, Math.min(insertIdx, parent.children.length));
-            parent.addChildAt(splatterState.decalSprite, Math.min(insertIdx + 1, parent.children.length));
-        } else {
-            parent.addChild(splatterState.waterLayer);
-            parent.addChild(splatterState.decalSprite);
-        }
-        parent.addChild(splatterState.flightLayer);
-        parent.sortDirty = true;
-        if (typeof parent.sortChildren === "function") parent.sortChildren();
-    }
+    _attachLayersToCanvas();
 }
 
 /**
