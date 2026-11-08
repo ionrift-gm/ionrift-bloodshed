@@ -279,7 +279,8 @@ export function syncTokenWaterLeak(tokenOrId, explicitWaterZones = null) {
     const actor = token.actor ?? doc?.actor ?? null;
     const waterMgr = globalThis.game?.ionrift?.waterManager ?? globalThis.WaterManager ?? null;
     const elevation = Number(doc?.elevation ?? token?.elevation ?? 0) || 0;
-    const noRipple = Boolean(doc?.getFlag?.("ionrift-waterline", "noRipple") ?? doc?.flags?.["ionrift-waterline"]?.noRipple);
+    const waterlineActive = Boolean(globalThis.game?.modules?.get?.("ionrift-waterline")?.active);
+    const noRipple = Boolean((waterlineActive ? doc?.getFlag?.("ionrift-waterline", "noRipple") : undefined) ?? doc?.flags?.["ionrift-waterline"]?.noRipple);
     const cannotInteractWithWater = elevation > 0
         || noRipple
         || (typeof waterMgr?.canTokenInteractWithWater === "function" && !waterMgr.canTokenInteractWithWater(doc))
