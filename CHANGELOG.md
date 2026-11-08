@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0-ea.3] - 2026-11-08
+
+- Flying creatures no longer wash off blood stains or trail blood into water when crossing over water zones.
+- Solid earth, stone, and metal elementals now shed dry shrapnel and surface scratches instead of skipping hit effects.
+- Floor blood stains remain visible when token updates redraw the canvas.
+- Healing to full health steps heavy wounds down to light dried scars, and Pathfinder 2e Treat Wounds checks clean wounds on the treated patient only when the check succeeds.
+
 ## [0.2.0-ea.2] - 2026-11-05
 
 - Quick Setup world presets: Lightweight, Standard, and Cinematic.

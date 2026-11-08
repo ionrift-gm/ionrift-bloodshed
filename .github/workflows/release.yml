@@ -187,7 +187,7 @@ jobs:
       version: ${{ github.ref_name }}
       zip_path: module.zip
       upload_gcs: true
-      dry_run: true
+      dry_run: false
     secrets:
       GCP_SA_KEY_PROD: ${{ secrets.GCP_SA_KEY_PROD }}
       IONRIFTGM_GIT_TOKEN: ${{ secrets.IONRIFTGM_GIT_TOKEN }}
