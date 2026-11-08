@@ -9,7 +9,25 @@ permissions:
   contents: write
 
 jobs:
+  shelf-preflight:
+    name: Preflight Module Shelf
+    permissions:
+      contents: read
+      id-token: write
+    uses: ionrift-gm/ionrift-ci/.github/workflows/module-shelf-publish.yml@main
+    with:
+      module_id: ionrift-bloodshed
+      version: ${{ github.ref_name }}
+      zip_path: module.zip
+      upload_gcs: true
+      dry_run: false
+      preflight_only: true
+    secrets:
+      GCP_SA_KEY_PROD: ${{ secrets.GCP_SA_KEY_PROD }}
+      IONRIFTGM_GIT_TOKEN: ${{ secrets.IONRIFTGM_GIT_TOKEN }}
+
   build:
+    needs: shelf-preflight
     runs-on: ubuntu-latest
 
     steps:
