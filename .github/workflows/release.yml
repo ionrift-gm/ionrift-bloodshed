@@ -174,3 +174,20 @@ jobs:
           prerelease: ${{ steps.get_version.outputs.PRERELEASE }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  shelf-publish:
+    name: Publish to Module Shelf
+    needs: build
+    permissions:
+      contents: read
+      id-token: write
+    uses: ionrift-gm/ionrift-ci/.github/workflows/module-shelf-publish.yml@main
+    with:
+      module_id: ionrift-bloodshed
+      version: ${{ github.ref_name }}
+      zip_path: module.zip
+      upload_gcs: true
+      dry_run: true
+    secrets:
+      GCP_SA_KEY_PROD: ${{ secrets.GCP_SA_KEY_PROD }}
+      IONRIFTGM_GIT_TOKEN: ${{ secrets.IONRIFTGM_GIT_TOKEN }}
