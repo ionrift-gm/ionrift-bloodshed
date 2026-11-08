@@ -386,7 +386,7 @@ export class SplatterController {
                 }
                 return;
             }
-            if (typeof maxHp === "number" && maxHp > 0 && newHp >= maxHp && _isEnabled()) {
+            if (_touchesHp(changes) && typeof maxHp === "number" && maxHp > 0 && newHp >= maxHp && _isEnabled()) {
                 const wounds = getActorWounds(actor, targetToken);
                 if (wounds.some(w => !w?.dried || w?.wt === "critical" || w?.wt === "heavy")) {
                     mopUpActorWoundsForHealing(actor, targetToken, Math.max(1, maxHp), maxHp, {

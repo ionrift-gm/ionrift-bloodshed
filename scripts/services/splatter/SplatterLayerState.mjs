@@ -346,7 +346,7 @@ export function shouldTokenSplatter(tokenOrDoc) {
 function _ensureLayerDisplayObjects() {
     const baseElevation = _resolveActiveLevelElevation();
 
-    if (!splatterState.decalSprite || splatterState.decalSprite.destroyed || !splatterState.decalSprite.transform) {
+    if (!splatterState.decalSprite || splatterState.decalSprite.destroyed || ("transform" in splatterState.decalSprite && !splatterState.decalSprite.transform)) {
         splatterState.decalSprite = new PIXI.Sprite(splatterState.renderTexture);
         splatterState.decalSprite.name = `${MODULE_ID}-decals`;
         splatterState.decalSprite.position.set(splatterState.rtOrigin.x, splatterState.rtOrigin.y);
@@ -365,7 +365,7 @@ function _ensureLayerDisplayObjects() {
         }
     }
 
-    if (!splatterState.waterLayer || splatterState.waterLayer.destroyed || !splatterState.waterLayer.transform) {
+    if (!splatterState.waterLayer || splatterState.waterLayer.destroyed || ("transform" in splatterState.waterLayer && !splatterState.waterLayer.transform)) {
         splatterState.waterLayer = ensureGraphicsCompat(new PIXI.Graphics());
         splatterState.waterLayer.name = `${MODULE_ID}-water`;
         splatterState.waterLayer.eventMode = "none";
@@ -375,7 +375,7 @@ function _ensureLayerDisplayObjects() {
         splatterState.waterLayer.zIndex = -1;
     }
 
-    if (!splatterState.flightLayer || splatterState.flightLayer.destroyed || !splatterState.flightLayer.transform) {
+    if (!splatterState.flightLayer || splatterState.flightLayer.destroyed || ("transform" in splatterState.flightLayer && !splatterState.flightLayer.transform)) {
         splatterState.flightLayer = ensureGraphicsCompat(new PIXI.Graphics());
         splatterState.flightLayer.name = `${MODULE_ID}-flight`;
         splatterState.flightLayer.eventMode = "none";
