@@ -101,6 +101,7 @@ import {
     _clearDefeatedNpcOverlayOnHeal,
     _syncTokenDeathDesaturation,
     _syncAllTokensDeathDesaturation,
+    _syncAllCorpseFiltersViewport,
     _clearAllTokensDeathDesaturation,
     _beginLethalOverlayHold
 } from "./controller/TokenDeathEffectsHelper.mjs";
@@ -193,6 +194,11 @@ export class SplatterController {
             resetAllSensoryState();
             resetActorWoundServiceState();
             destroySplatter();
+        },
+
+        canvasPan() {
+            if (!_isEnabled()) return;
+            _syncAllCorpseFiltersViewport();
         },
 
         drawToken(token) {

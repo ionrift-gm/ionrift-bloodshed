@@ -80,6 +80,38 @@ function _isTokenDead(token, actorOverride = null) {
     return false;
 }
 
+export function _isTokenInViewport(token) {
+    const wt = globalThis.canvas?.stage?.transform?.worldTransform;
+    const screen = globalThis.canvas?.app?.renderer?.screen;
+    if (!wt || !screen || !(screen.width > 0) || !(screen.height > 0) || !(wt.a > 0) || !(wt.d > 0)) {
+        return true;
+    }
+    const invX = 1 / wt.a;
+    const invY = 1 / wt.d;
+    const pad = 250;
+    const minX = -wt.tx * invX - pad;
+    const minY = -wt.ty * invY - pad;
+    const maxX = (screen.width - wt.tx) * invX + pad;
+    const maxY = (screen.height - wt.ty) * invY + pad;
+    const tx = Number(token?.x) || 0;
+    const ty = Number(token?.y) || 0;
+    const tw = Number(token?.w ?? token?.width) || 100;
+    const th = Number(token?.h ?? token?.height) || 100;
+    return (tx + tw >= minX) && (tx <= maxX) && (ty + th >= minY) && (ty <= maxY);
+}
+
+export function _syncAllCorpseFiltersViewport() {
+    const placeables = globalThis.canvas?.tokens?.placeables;
+    if (!Array.isArray(placeables)) return;
+    for (const token of placeables) {
+        const target = _getTokenPortraitDisplayObject(token);
+        const filter = target?._bloodshedDesatFilter;
+        if (filter) {
+            filter.enabled = _isTokenInViewport(token);
+        }
+    }
+}
+
 export function _setTokenDeathDesaturation(token, amount) {
     const target = _getTokenPortraitDisplayObject(token);
     if (!target) return;
@@ -102,8 +134,10 @@ export function _setTokenDeathDesaturation(token, amount) {
         const FilterClass = globalThis.PIXI?.ColorMatrixFilter ?? globalThis.PIXI?.filters?.ColorMatrixFilter;
         filter = FilterClass ? new FilterClass() : { matrix: new Array(20).fill(0) };
         filter._bloodshedDeathDesat = true;
+        filter.resolution = 1;
         target._bloodshedDesatFilter = filter;
     }
+    filter.enabled = _isTokenInViewport(token);
 
     const currFilters = Array.isArray(target.filters)
         ? target.filters
