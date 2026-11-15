@@ -216,7 +216,7 @@ function _washDriedTokenStainsInWater(token, tokenId, actor, palette, cx, cy, to
             worldActor.flags ??= {};
             worldActor.flags[MODULE_ID] ??= {};
             worldActor.flags[MODULE_ID][FLAGS.ACTOR_WOUNDS] = activeWounds;
-            if (typeof worldActor.setFlag === "function") {
+            if ((game?.user?.isGM || worldActor.isOwner) && typeof worldActor.setFlag === "function") {
                 try {
                     const res = worldActor.setFlag(MODULE_ID, FLAGS.ACTOR_WOUNDS, activeWounds);
                     if (res && typeof res.catch === "function") res.catch(() => {});
