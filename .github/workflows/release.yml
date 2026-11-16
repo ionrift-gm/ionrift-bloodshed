@@ -21,6 +21,7 @@ jobs:
       zip_path: module.zip
       upload_gcs: true
       dry_run: false
+      override_freeze: true
       preflight_only: true
     secrets:
       GCP_SA_KEY_PROD: ${{ secrets.GCP_SA_KEY_PROD }}
@@ -206,6 +207,7 @@ jobs:
       zip_path: module.zip
       upload_gcs: true
       dry_run: false
+      override_freeze: true
     secrets:
       GCP_SA_KEY_PROD: ${{ secrets.GCP_SA_KEY_PROD }}
       IONRIFTGM_GIT_TOKEN: ${{ secrets.IONRIFTGM_GIT_TOKEN }}
