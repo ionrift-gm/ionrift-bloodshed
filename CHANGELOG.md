@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.2.0-ea.4] - 2026-11-16
+
+- Disabled desaturation filters on off-screen corpses and capped filter resolution to improve frame rates on tables with many defeated tokens.
+- Entering water with dried wounds only updates wound state on clients with permission to modify the actor.
+
 ## [0.2.0-ea.3] - 2026-11-08
 
 - Flying creatures no longer wash off blood stains or trail blood into water when crossing over water zones.
