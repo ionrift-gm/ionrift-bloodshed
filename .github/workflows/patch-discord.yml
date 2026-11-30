@@ -1,0 +1,98 @@
+name: Patch Discord Release Note
+
+on:
+  workflow_dispatch:
+    inputs:
+      message_id:
+        description: 'Discord Message ID to patch'
+        required: true
+        default: ''
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Patch Discord Message
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          MESSAGE_ID: ${{ github.event.inputs.message_id }}
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const webhook = process.env.DISCORD_WEBHOOK;
+            if (!webhook) {
+              core.setFailed('Discord notification secret is not set');
+              return;
+            }
+
+            const messageId = (process.env.MESSAGE_ID || '').trim();
+            if (!messageId) {
+              core.setFailed('Discord message_id input is required');
+              return;
+            }
+
+            const changelog = fs.readFileSync('CHANGELOG.md', 'utf8');
+            const versionMatch = changelog.match(/^## \[(?!Unreleased\])([^\]]+)\]/m);
+            const version = versionMatch ? versionMatch[1] : '1.0.0';
+
+            const lines = changelog.split(/\r?\n/);
+            let body = [];
+            let found = false;
+            const versionHeader = `## [${version}]`;
+            for (const line of lines) {
+              if (line.startsWith('## ')) {
+                if (found) break;
+                if (line.startsWith(versionHeader)) { found = true; }
+                continue;
+              }
+              if (found) {
+                if (line.startsWith('### ')) {
+                  body.push('', `**${line.slice(4)}**`);
+                } else {
+                  body.push(line);
+                }
+              }
+            }
+
+            let desc = body.join('\n').trim();
+            if (!desc) {
+              core.setFailed(`No CHANGELOG.md section found for version ${version}`);
+              return;
+            }
+            if (desc.length > 3900) {
+              desc = desc.slice(0, 3900) + '\n\n_...see full notes on GitHub_';
+            }
+
+            const repo = process.env.GITHUB_REPOSITORY;
+            const payload = {
+              embeds: [{
+                title: `🩸 Ionrift Bloodshed v${version}`,
+                description: desc,
+                color: 0x9E1322,
+                url: `https://github.com/${repo}/releases/tag/v${version}`
+              }]
+            };
+
+            const cleanWebhook = webhook.replace(/\/+$/, '');
+            const patchUrl = `${cleanWebhook}/messages/${messageId}`;
+
+            console.log(`Patching Discord message for v${version}`);
+            console.log(`Payload description:\n${desc}`);
+
+            const resp = await fetch(patchUrl, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload)
+            });
+
+            const text = await resp.text();
+            console.log(`Discord response status: ${resp.status}`);
+            if (!resp.ok) {
+              core.setFailed(`Discord patch failed (${resp.status}): ${text}`);
+            } else {
+              console.log('Discord message patched successfully!');
+            }
