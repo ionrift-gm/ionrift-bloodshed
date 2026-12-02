@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.0] - 2026-12-02
+
+Initial public release on Foundry VTT.
+
+- Large and bigger creatures shed fewer, heavier blood marks instead of fine spray.
+- Improved movement smears.
+
 ## [0.2.0-ea.5] - 2026-11-29
 
 - Freshly wounded combatants leave heavier directional blood smears from the site of injury that taper off over distance, rounds, and time, stopping when healed or rested.

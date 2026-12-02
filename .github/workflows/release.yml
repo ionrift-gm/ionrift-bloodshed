@@ -4,30 +4,20 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      dry_run_discord:
+        description: 'Post Discord notification only (no release artifact)'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
 
 jobs:
-  shelf-preflight:
-    name: Preflight Module Shelf
-    permissions:
-      contents: read
-      id-token: write
-    uses: ionrift-gm/ionrift-ci/.github/workflows/module-shelf-publish.yml@main
-    with:
-      module_id: ionrift-bloodshed
-      version: ${{ github.ref_name }}
-      zip_path: module.zip
-      upload_gcs: true
-      dry_run: false
-      preflight_only: true
-    secrets:
-      GCP_SA_KEY_PROD: ${{ secrets.GCP_SA_KEY_PROD }}
-      IONRIFTGM_GIT_TOKEN: ${{ secrets.IONRIFTGM_GIT_TOKEN }}
-
   build:
-    needs: shelf-preflight
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry_run_discord == true) }}
     runs-on: ubuntu-latest
 
     steps:
@@ -85,7 +75,11 @@ jobs:
             exit 1
           fi
 
-      - name: Validate module.json
+      - name: Validate module.json and tag match
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          REF_FULL: ${{ github.ref }}
+          REPO: ${{ github.repository }}
         run: |
           node -e '
             const fs = require("fs");
@@ -96,6 +90,21 @@ jobs:
             if (!m.version) errs.push("Missing version");
             if (!m.compatibility?.minimum) errs.push("Missing compatibility.minimum");
             if (!m.compatibility?.verified) errs.push("Missing compatibility.verified");
+            if ((process.env.REF_FULL || "").startsWith("refs/tags/v")) {
+              const tagVer = (process.env.REF_NAME || "").replace(/^v/, "");
+              if (m.version !== tagVer) {
+                errs.push(`module.json version (${m.version}) does not match tag (${tagVer})`);
+              }
+            }
+            const repoLower = (process.env.REPO || "ionrift-gm/ionrift-bloodshed").toLowerCase();
+            const expectedDownload = `https://github.com/${repoLower}/releases/download/v${m.version}/module.zip`;
+            const expectedManifest = `https://github.com/${repoLower}/releases/latest/download/module.json`;
+            if ((m.download || "").toLowerCase() !== expectedDownload) {
+              errs.push(`download URL (${m.download}) does not match expected (${expectedDownload})`);
+            }
+            if ((m.manifest || "").toLowerCase() !== expectedManifest) {
+              errs.push(`manifest URL (${m.manifest}) does not match expected (${expectedManifest})`);
+            }
             for (const es of (m.esmodules || [])) {
               if (!fs.existsSync(es)) errs.push("esmodule not found on disk: " + es);
             }
@@ -107,7 +116,7 @@ jobs:
             if (!libDep) {
               errs.push("Missing required dependency: ionrift-library");
             } else if (libDep.manifest && libDep.manifest.includes("/releases/latest/")) {
-              errs.push("ionrift-library manifest uses /releases/latest/ — pin to a specific release tag");
+              errs.push("ionrift-library manifest uses /releases/latest/ - pin to a specific release tag");
             }
             if (errs.length) {
               errs.forEach(e => console.error("::error::" + e));
@@ -120,34 +129,36 @@ jobs:
         run: |
           find . -path ./node_modules -prune -o -path ./.git -prune -o \( -name "*.js" -o -name "*.mjs" \) -print0 | xargs -0 -n1 node --check
 
-      # ── Package Release ──────────────────────────────────────
-      - name: Extract Version from Tag
-        id: get_version
-        run: |
-          VERSION=${GITHUB_REF#refs/tags/v}
-          echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
-          if [[ "$VERSION" =~ -(ea|rc|beta|alpha) ]]; then
-            echo "PRERELEASE=true" >> $GITHUB_OUTPUT
-          else
-            echo "PRERELEASE=false" >> $GITHUB_OUTPUT
-          fi
-
-      - name: Update module.json Version & URLs
-        env:
-          TAG_VERSION: ${{ steps.get_version.outputs.VERSION }}
-          REPO: ${{ github.repository }}
+      - name: Validate relative ES module imports
         run: |
           node -e '
             const fs = require("fs");
-            const ver = process.env.TAG_VERSION;
-            const repo = process.env.REPO;
-            const m = JSON.parse(fs.readFileSync("module.json", "utf8"));
-            m.version = ver;
-            m.manifest = `https://github.com/${repo}/releases/latest/download/module.json`;
-            m.download = `https://github.com/${repo}/releases/download/v${ver}/module.zip`;
-            fs.writeFileSync("module.json", JSON.stringify(m, null, 4) + "\n");
+            const path = require("path");
+            let errors = 0;
+            function walk(dir) {
+              for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+                const full = path.join(dir, ent.name);
+                if (ent.isDirectory()) walk(full);
+                else if (/\.(mjs|js)$/.test(ent.name)) {
+                  const src = fs.readFileSync(full, "utf8");
+                  const re = /from\s+["\x27](\.\.?\/[^"\x27]+)["\x27]/g;
+                  let m;
+                  while ((m = re.exec(src)) !== null) {
+                    const target = path.resolve(path.dirname(full), m[1]);
+                    if (!fs.existsSync(target)) {
+                      console.error(`::error file=${full}::Broken import ${m[1]} -> ${target}`);
+                      errors++;
+                    }
+                  }
+                }
+              }
+            }
+            walk("scripts");
+            if (errors > 0) process.exit(1);
+            console.log("OK: All relative ES module imports resolve.");
           '
 
+      # ── Package Release ──────────────────────────────────────
       - name: Create Release Zip
         run: |
           zip -r module.zip . \
@@ -156,19 +167,40 @@ jobs:
             -x ".gitignore" \
             -x ".DS_Store" \
             -x "*.lock" \
+            -x "*.log" \
             -x ".cursor/*" \
             -x ".audit/*" \
             -x "tests/*" \
-            -x "docs/*"
+            -x "scripts/tests/*" \
+            -x "docs/*" \
+            -x "node_modules/*" \
+            -x "vitest*"
+
+      - name: Smoke test release ZIP
+        run: |
+          mkdir -p /tmp/smoke && cd /tmp/smoke
+          unzip -q "$GITHUB_WORKSPACE/module.zip"
+          for req in module.json scripts/module.mjs scripts/utils/logger.mjs scripts/utils/prng.mjs; do
+            if [ ! -f "$req" ]; then
+              echo "::error::Required file missing from release ZIP: $req"
+              exit 1
+            fi
+          done
+          for banned in .git .github .audit tests docs; do
+            if [ -e "$banned" ]; then
+              echo "::error::Banned path leaked into release ZIP: $banned"
+              exit 1
+            fi
+          done
+          echo "OK: Release ZIP verified."
 
       - name: Extract Changelog Section
-        id: changelog
         env:
-          TAG_VERSION: ${{ steps.get_version.outputs.VERSION }}
+          TAG_VERSION: ${{ github.ref_name }}
         run: |
           node -e '
             const fs = require("fs");
-            const ver = process.env.TAG_VERSION;
+            const ver = (process.env.TAG_VERSION || "").replace(/^v/, "");
             let body = "";
             if (fs.existsSync("CHANGELOG.md")) {
               const md = fs.readFileSync("CHANGELOG.md", "utf8");
@@ -187,25 +219,128 @@ jobs:
           files: |
             module.json
             module.zip
+          tag_name: ${{ github.ref_name }}
+          name: Release ${{ github.ref_name }}
           body_path: /tmp/release_notes.md
           draft: false
-          prerelease: ${{ steps.get_version.outputs.PRERELEASE }}
+          prerelease: ${{ contains(github.ref_name, '-ea') || contains(github.ref_name, '-rc') || contains(github.ref_name, '-beta') || contains(github.ref_name, '-alpha') }}
+          make_latest: ${{ !(contains(github.ref_name, '-ea') || contains(github.ref_name, '-rc') || contains(github.ref_name, '-beta') || contains(github.ref_name, '-alpha')) }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  shelf-publish:
-    name: Publish to Module Shelf
+      - name: Notify Foundry VTT
+        if: ${{ success() && !(contains(github.ref_name, '-ea') || contains(github.ref_name, '-rc') || contains(github.ref_name, '-beta') || contains(github.ref_name, '-alpha')) }}
+        uses: actions/github-script@v7
+        env:
+          FOUNDRY_TOKEN: ${{ secrets.FOUNDRY_PACKAGE_TOKEN }}
+        with:
+          script: |
+            const fs = require('fs');
+            const manifest = JSON.parse(fs.readFileSync('module.json', 'utf8'));
+
+            const payload = {
+              id: manifest.id,
+              release: {
+                version: manifest.version,
+                manifest: `https://github.com/${context.repo.owner}/${context.repo.repo}/releases/latest/download/module.json`,
+                notes: `https://github.com/${context.repo.owner}/${context.repo.repo}/releases/tag/v${manifest.version}`,
+                compatibility: manifest.compatibility
+              }
+            };
+
+            console.log('Sending payload:', JSON.stringify(payload, null, 2));
+
+            const response = await fetch('https://foundryvtt.com/_api/packages/release_version/', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'Authorization': process.env.FOUNDRY_TOKEN },
+              body: JSON.stringify(payload)
+            });
+
+            const text = await response.text();
+            let data;
+            try { data = JSON.parse(text); } catch { data = text; }
+            console.log('Response:', typeof data === 'string' ? data : JSON.stringify(data, null, 2));
+
+            if (!response.ok) {
+              core.setFailed(`Foundry API Error (${response.status}): ${typeof data === 'string' ? data : JSON.stringify(data)}`);
+            } else {
+              console.log('Foundry VTT notified successfully.');
+            }
+
+  notify-discord:
+    name: Notify Discord
+    runs-on: ubuntu-latest
     needs: build
-    permissions:
-      contents: read
-      id-token: write
-    uses: ionrift-gm/ionrift-ci/.github/workflows/module-shelf-publish.yml@main
-    with:
-      module_id: ionrift-bloodshed
-      version: ${{ github.ref_name }}
-      zip_path: module.zip
-      upload_gcs: true
-      dry_run: false
-    secrets:
-      GCP_SA_KEY_PROD: ${{ secrets.GCP_SA_KEY_PROD }}
-      IONRIFTGM_GIT_TOKEN: ${{ secrets.IONRIFTGM_GIT_TOKEN }}
+    if: ${{ always() && ((needs.build.result == 'success' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.dry_run_discord == true)) && !(contains(github.ref_name, '-ea') || contains(github.ref_name, '-rc') || contains(github.ref_name, '-beta') || contains(github.ref_name, '-alpha')) }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Post to Discord
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const changelog = fs.readFileSync('CHANGELOG.md', 'utf8');
+
+            const versionMatch = changelog.match(/^## \[(?!Unreleased\])([^\]]+)\]/m);
+            const version = versionMatch ? versionMatch[1] : 'unknown';
+
+            const lines = changelog.split(/\r?\n/);
+            const body = [];
+            let found = false;
+            const versionHeader = `## [${version}]`;
+            for (const line of lines) {
+              if (line.startsWith('## ')) {
+                if (found) break;
+                if (line.startsWith(versionHeader)) { found = true; }
+                continue;
+              }
+              if (found) {
+                if (line.startsWith('### ')) {
+                  body.push('', `**${line.slice(4)}**`);
+                } else {
+                  body.push(line);
+                }
+              }
+            }
+            let desc = body.join('\n').trim();
+            if (!desc) {
+              core.setFailed(`No CHANGELOG.md section found for version ${version}`);
+              return;
+            }
+            if (desc.length > 3900) {
+              desc = desc.slice(0, 3900) + '\n\n_...see full notes on GitHub_';
+            }
+
+            const repo = process.env.GITHUB_REPOSITORY;
+            const payload = {
+              embeds: [{
+                title: `🩸 Ionrift Bloodshed - v${version}`,
+                description: desc,
+                color: 0x9E1322,
+                url: `https://github.com/${repo}/releases/tag/v${version}`
+              }]
+            };
+
+            const webhook = process.env.DISCORD_WEBHOOK;
+            if (!webhook) {
+              core.setFailed('DISCORD_WEBHOOK_URL secret is not set');
+              return;
+            }
+
+            const resp = await fetch(webhook, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload)
+            });
+
+            if (!resp.ok) {
+              const text = await resp.text();
+              core.setFailed(`Discord webhook failed (${resp.status}): ${text}`);
+            } else {
+              console.log('Discord notification posted successfully.');
+            }
