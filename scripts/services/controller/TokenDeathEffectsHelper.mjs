@@ -133,8 +133,9 @@ export function _setTokenDeathDesaturation(token, amount) {
     if (!filter) {
         const FilterClass = globalThis.PIXI?.ColorMatrixFilter ?? globalThis.PIXI?.filters?.ColorMatrixFilter;
         filter = FilterClass ? new FilterClass() : { matrix: new Array(20).fill(0) };
+        // Resolution is left to Foundry's default (the render target's). A fixed 1 under display
+        // scaling resamples the portrait on a shifting grid, so it wobbles during pans and zooms.
         filter._bloodshedDeathDesat = true;
-        filter.resolution = 1;
         target._bloodshedDesatFilter = filter;
     }
     filter.enabled = _isTokenInViewport(token);
