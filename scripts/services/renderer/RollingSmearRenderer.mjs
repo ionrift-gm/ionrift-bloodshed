@@ -34,6 +34,32 @@ function _quadLR(gfx, a, b, aL, aR, bL, bR, ox, oy, color, alpha) {
     gfx.endFill();
 }
 
+/**
+ * Half-disc flush with a station's edge, bulging along `dir` (+1 ahead, -1 behind).
+ * Rounds full-width ends where a spot is clipped by a move boundary, so a carried spot
+ * meets the previous move's end without a square seam. No overlap with the quad, so no alpha doubling.
+ */
+function _capLR(gfx, st, dir, left, right, ox, oy, color, alpha) {
+    const tx = st.ny * dir;
+    const ty = -st.nx * dir;
+    const depth = (left + right) * 0.5;
+    const steps = 8;
+    gfx.beginFill(color, alpha);
+    gfx.moveTo(st.x + st.nx * left - ox, st.y + st.ny * left - oy);
+    for (let k = 1; k < steps; k++) {
+        const t = (k / steps) * Math.PI;
+        const side = Math.cos(t);
+        const lat = side >= 0 ? left * side : right * side;
+        const fwd = Math.sin(t) * depth;
+        gfx.lineTo(st.x + st.nx * lat + tx * fwd - ox, st.y + st.ny * lat + ty * fwd - oy);
+    }
+    gfx.lineTo(st.x - st.nx * right - ox, st.y - st.ny * right - oy);
+    gfx.closePath();
+    gfx.endFill();
+}
+
+const CAP_MIN_W = 0.8;
+
 function _drawDrop(gfx, d, ox, oy, color) {
     const cos = Math.cos(d.ang || 0);
     const sin = Math.sin(d.ang || 0);
@@ -73,7 +99,7 @@ function _collectSegments(smearSpec, fromS, toS) {
             if (b.s > toS) break;
             const a = st[i - 1];
             if (a.wet || b.wet) continue;
-            out.push({ spot, a, b, i });
+            out.push({ spot, a, b, i, first: i === 1, last: i === st.length - 1 });
         }
     }
     return out;
@@ -103,18 +129,39 @@ export function drawRollingSmearSliceGfx(gfx, smearSpec, fromS, toS, offsetX = 0
     // Two-step soft border under the body: dark halo, then a light body-colour wash
     const L = (st) => st.wl ?? st.w;
     const R = (st) => st.wr ?? st.w;
-    for (const { a, b } of segments) {
+    const caps = (seg, widthMul, widthAdd, color, alpha) => {
+        if (seg.first && seg.a.w >= CAP_MIN_W) {
+            _capLR(gfx, seg.a, -1, L(seg.a) * widthMul + widthAdd, R(seg.a) * widthMul + widthAdd, offsetX, offsetY, color, alpha);
+        }
+        if (seg.last && seg.b.w >= CAP_MIN_W) {
+            _capLR(gfx, seg.b, 1, L(seg.b) * widthMul + widthAdd, R(seg.b) * widthMul + widthAdd, offsetX, offsetY, color, alpha);
+        }
+    };
+
+    for (const seg of segments) {
+        const { a, b } = seg;
         const k = Math.min(1, Math.max(a.a, b.a) * 1.5);
-        if (k * 0.12 > 0.01) _quadLR(gfx, a, b, L(a) * 1.34 + 1, R(a) * 1.34 + 1, L(b) * 1.34 + 1, R(b) * 1.34 + 1, offsetX, offsetY, dark, 0.12 * k);
+        if (k * 0.12 > 0.01) {
+            _quadLR(gfx, a, b, L(a) * 1.34 + 1, R(a) * 1.34 + 1, L(b) * 1.34 + 1, R(b) * 1.34 + 1, offsetX, offsetY, dark, 0.12 * k);
+            caps(seg, 1.34, 1, dark, 0.12 * k);
+        }
     }
-    for (const { spot, a, b } of segments) {
+    for (const seg of segments) {
+        const { spot, a, b } = seg;
         const alpha = Math.min(a.a, b.a) * 0.4;
-        if (alpha > 0.01) _quadLR(gfx, a, b, L(a) * 1.15, R(a) * 1.15, L(b) * 1.15, R(b) * 1.15, offsetX, offsetY, _toneColor(spot.tone, palette), alpha);
+        if (alpha > 0.01) {
+            _quadLR(gfx, a, b, L(a) * 1.15, R(a) * 1.15, L(b) * 1.15, R(b) * 1.15, offsetX, offsetY, _toneColor(spot.tone, palette), alpha);
+            caps(seg, 1.15, 0, _toneColor(spot.tone, palette), alpha);
+        }
     }
 
-    for (const { spot, a, b } of segments) {
+    for (const seg of segments) {
+        const { spot, a, b } = seg;
         const alpha = Math.min(a.a, b.a);
-        if (alpha > 0.02) _quadLR(gfx, a, b, L(a), R(a), L(b), R(b), offsetX, offsetY, _toneColor(spot.tone, palette), alpha);
+        if (alpha > 0.02) {
+            _quadLR(gfx, a, b, L(a), R(a), L(b), R(b), offsetX, offsetY, _toneColor(spot.tone, palette), alpha);
+            caps(seg, 1, 0, _toneColor(spot.tone, palette), alpha);
+        }
     }
 
     for (const spot of smearSpec.spots ?? []) {

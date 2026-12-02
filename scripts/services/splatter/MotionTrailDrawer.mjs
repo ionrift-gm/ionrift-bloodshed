@@ -23,6 +23,8 @@ const STALL_TIMEOUT_MS = 600;
 const MAX_TRAIL_LIFETIME_MS = 8000;
 // Smear station spacing; smaller advances cannot add a segment
 export const MIN_FLUSH_STEP_PX = 3;
+// Station `s` is stored to 2 decimals, so the last station can sit just past an irrational path length
+const PATH_END_EPS = 0.01;
 
 // Paints once the token has advanced a full station, or as soon as it reaches the end of the path
 function _shouldFlush(trail, s) {
@@ -158,13 +160,14 @@ function _flushTrailRange(trail, toS, now) {
     if (!splatterState.renderTexture || !canvas?.app?.renderer) return;
     const clampedToS = Math.min(trail.totalPathDist, toS);
     if (clampedToS <= trail.drawnS) return;
+    const paintToS = clampedToS >= trail.totalPathDist ? clampedToS + PATH_END_EPS : clampedToS;
 
     const ox = splatterState.rtOrigin.x;
     const oy = splatterState.rtOrigin.y;
     const batch = { immediatePuddles: [], immediateSmears: [], immediateShards: [] };
     for (const key of ["immediatePuddles", "immediateSmears", "immediateShards"]) {
         for (const entry of trail[key]) {
-            if (!entry.emitted && entry.s <= clampedToS) {
+            if (!entry.emitted && entry.s <= paintToS) {
                 entry.emitted = true;
                 batch[key].push(entry.item);
             }
@@ -178,7 +181,7 @@ function _flushTrailRange(trail, toS, now) {
 
     for (const entry of trail.rollingSmears) {
         if (splatterState.stampCount >= MAX_STAMPS_PER_SCENE && !entry.counted) continue;
-        const n = drawRollingSmearSliceGfx(gfx, entry.spec, trail.drawnS, clampedToS, ox, oy);
+        const n = drawRollingSmearSliceGfx(gfx, entry.spec, trail.drawnS, paintToS, ox, oy);
         if (n > 0) {
             drawn += n;
             if (!entry.counted) {
@@ -198,7 +201,7 @@ function _flushTrailRange(trail, toS, now) {
     gfx.destroy();
 
     for (const entry of trail.growingSlices) {
-        if (!entry.emitted && entry.s <= clampedToS) {
+        if (!entry.emitted && entry.s <= paintToS) {
             entry.emitted = true;
             const slice = entry.item;
             _activeSlices.push({
@@ -215,7 +218,7 @@ function _flushTrailRange(trail, toS, now) {
         ["shoreSeepages", _enqueueShoreSeepage]
     ]) {
         for (const entry of trail[key]) {
-            if (!entry.emitted && entry.s <= clampedToS) {
+            if (!entry.emitted && entry.s <= paintToS) {
                 entry.emitted = true;
                 enqueue({ ...entry.item, delayMs: 0 }, now);
             }

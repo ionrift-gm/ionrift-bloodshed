@@ -574,6 +574,32 @@ export function resolvePalette(bioKey) {
 }
 
 /**
+ * Mark proportions by creature bulk: Large and up get about half as many fluid marks at 1.5x size,
+ * so a big token reads as heavy wounds rather than fine spray. Medium and smaller are unchanged.
+ * Derived from the ring radius so live strikes and history replay agree.
+ * @param {number} tokenRadius  Visual ring radius in canvas px
+ * @param {number} [gridSize]   Grid size in canvas px; without one nothing is scaled
+ * @returns {{countMult: number, sizeMult: number}}
+ */
+export function resolveBulkProfile(tokenRadius, gridSize = globalThis.canvas?.grid?.size) {
+    if (!(gridSize > 0) || !(tokenRadius > 0)) return { countMult: 1, sizeMult: 1 };
+    const squares = tokenRadius / (gridSize * 0.46);
+    const t = Math.max(0, Math.min(1, squares - 1));
+    return { countMult: 1 - 0.5 * t, sizeMult: 1 + 0.5 * t };
+}
+
+/**
+ * Fluid drop sizes are tuned in canvas px on a 100px grid. On high-resolution grids they read as
+ * fine mist next to the token, so grow them gently with grid size: 128px ~1.07x, 256px ~1.30x.
+ * @param {number} [gridSize]  Grid size in canvas px; without one nothing is scaled
+ * @returns {number}
+ */
+export function resolveGridDropScale(gridSize = globalThis.canvas?.grid?.size) {
+    if (!(gridSize > 0)) return 1;
+    return Math.max(0.85, Math.min(1.45, Math.pow(gridSize / 100, 0.28)));
+}
+
+/**
  * Compute droplet count for a damage type and intensity multiplier.
  * @param {string} type
  * @param {number} intensity

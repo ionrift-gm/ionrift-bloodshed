@@ -1,7 +1,8 @@
 import {
     PALETTES,
     pickPaletteTone,
-    resolveHitWeight
+    resolveHitWeight,
+    resolveBulkProfile
 } from "../../data/SplatterProfiles.mjs";
 import { buildGrowingSliceSpec } from "../../models/SplatterParticle.mjs";
 import {
@@ -220,7 +221,9 @@ export function drawTokenOverlayMarksGfx(gfx, opts, rng = Math.random) {
     const pool = gfx._poolGfx ? ensureGraphicsCompat(gfx._poolGfx) : gfx;
     const baseColor = palette.primary;
     const poolColor = shiftBloodTone(baseColor, 0.26);
-    const numFlecks = Math.max(1, Math.round(weightCfg.fleckCount * volumeMult));
+    const bulk = resolveBulkProfile(tokenRadius);
+    const bs = bulk.sizeMult;
+    const numFlecks = Math.max(1, Math.round(weightCfg.fleckCount * volumeMult * bulk.countMult));
     const tokenDrips = [];
     const maskRadius = tokenRadius * (hasTransparency ? 1.04 : 0.92);
 
@@ -289,7 +292,7 @@ export function drawTokenOverlayMarksGfx(gfx, opts, rng = Math.random) {
             const bx = (sx + ex) * 0.5 + Math.cos(perp) * (archSign * halfLen * (0.08 + rng() * 0.14));
             const by = (sy + ey) * 0.5 + Math.sin(perp) * (archSign * halfLen * (0.08 + rng() * 0.14));
 
-            const cutHalfW = (2.35 + rng() * 0.85) + weightCfg.mult * 1.85;
+            const cutHalfW = ((2.35 + rng() * 0.85) + weightCfg.mult * 1.85) * bs;
             const cutSpec = buildGrowingSliceSpec({
                 sx, sy, cx: bx, cy: by, ex, ey,
                 maxHalfWidth: cutHalfW,
@@ -324,7 +327,7 @@ export function drawTokenOverlayMarksGfx(gfx, opts, rng = Math.random) {
                 cutAngle, perp, cutHalfW, halfLen
             };
 
-            const slashDripCount = Math.min(5, Math.max(3, Math.round(3 + weightCfg.mult * 1.2 + (rng() - 0.3))));
+            const slashDripCount = Math.max(2, Math.round(Math.min(5, Math.max(3, Math.round(3 + weightCfg.mult * 1.2 + (rng() - 0.3)))) * bulk.countMult));
             for (let wd = 0; wd < slashDripCount; wd++) {
                 const slotSpan = 0.74 / slashDripCount;
                 let wt = Math.max(0.12, Math.min(0.88, 0.13 + (wd + 0.20 + rng() * 0.60) * slotSpan));
@@ -340,7 +343,7 @@ export function drawTokenOverlayMarksGfx(gfx, opts, rng = Math.random) {
                 }
 
                 const localProfile = Math.pow(Math.sin(wt * Math.PI), 0.55);
-                const dripR = Math.max(0.78, (0.85 + rng() * 0.55) * (0.72 + 0.35 * localProfile));
+                const dripR = Math.max(0.78, (0.85 + rng() * 0.55) * (0.72 + 0.35 * localProfile)) * bs;
                 const lenScale = 0.76 + rng() * 0.62;
                 const staggerMs = Math.round(rng() * 140);
                 addDripCandidate(wx, wy + cutHalfW * localProfile * 0.32, dripR, staggerMs, lenScale);
@@ -359,7 +362,7 @@ export function drawTokenOverlayMarksGfx(gfx, opts, rng = Math.random) {
             const px = pt.x;
             const py = pt.y;
             if (Array.isArray(priorWounds)) priorWounds.push({ x: px, y: py });
-            const pr = (3.0 + rng() * 0.85) + weightCfg.mult * 1.95;
+            const pr = ((3.0 + rng() * 0.85) + weightCfg.mult * 1.95) * bs;
 
             const spikes = 5;
             const starRot = rng() * Math.PI * 2;
@@ -382,7 +385,7 @@ export function drawTokenOverlayMarksGfx(gfx, opts, rng = Math.random) {
             const spurtAngle = angle + angleDiff * 0.35 + (rng() - 0.5) * 0.28;
             const spurtPerp = spurtAngle + Math.PI / 2;
             const jetLen = tokenRadius * Math.min(0.86, (0.46 + rng() * 0.18) + weightCfg.mult * 0.16);
-            const jetHalfW = (2.25 + rng() * 0.75) + weightCfg.mult * 1.65;
+            const jetHalfW = ((2.25 + rng() * 0.75) + weightCfg.mult * 1.65) * bs;
             const jEx = px + Math.cos(spurtAngle) * jetLen;
             const jEy = py + Math.sin(spurtAngle) * jetLen;
             const jArch = (rng() - 0.5) * jetLen * 0.14;
@@ -464,7 +467,7 @@ export function drawTokenOverlayMarksGfx(gfx, opts, rng = Math.random) {
             const px = pt.x;
             const py = pt.y;
             if (Array.isArray(priorWounds)) priorWounds.push({ x: px, y: py });
-            const br = (4.2 + rng() * 1.1) + weightCfg.mult * 2.25;
+            const br = ((4.2 + rng() * 1.1) + weightCfg.mult * 2.25) * bs;
 
             const armCount = 4 + Math.min(2, Math.floor(weightCfg.mult * 0.9 + rng() * 0.6));
             const armTips = [];
@@ -478,7 +481,7 @@ export function drawTokenOverlayMarksGfx(gfx, opts, rng = Math.random) {
                 const armLen = isBackSplash
                     ? (br * 0.65 + tokenRadius * (0.16 + rng() * 0.12))
                     : (br * 0.75 + tokenRadius * ((0.24 + rng() * 0.16) + weightCfg.mult * 0.10));
-                const armHalfW = (1.85 + rng() * 0.65) + weightCfg.mult * 1.25;
+                const armHalfW = ((1.85 + rng() * 0.65) + weightCfg.mult * 1.25) * bs;
 
                 const aEx = px + Math.cos(armAngle) * armLen;
                 const aEy = py + Math.sin(armAngle) * armLen;
@@ -618,9 +621,9 @@ export function drawTokenOverlayMarksGfx(gfx, opts, rng = Math.random) {
 
         const isMicro = distFactor > 0.58 || rng() < 0.44;
         const proximityScale = Math.max(0.55, 1.12 - distFactor * 0.48);
-        const r = isMicro
+        const r = (isMicro
             ? (0.68 + rng() * 0.90) * proximityScale
-            : (1.15 + rng() * 1.40) * weightScale * proximityScale;
+            : (1.15 + rng() * 1.40) * weightScale * proximityScale) * bs;
 
         for (let pass = 0; pass < 2; pass++) {
             for (let pIdx = 0; pIdx < placedSpots.length; pIdx++) {
@@ -675,7 +678,7 @@ export function drawTokenOverlayMarksGfx(gfx, opts, rng = Math.random) {
 
             drawSoftPoolBlob(pool, fx, fy, r, poolColor, 0.048);
 
-            if (satelliteDripsSpawned < maxSatelliteDrips && distFactor < 0.55 && r >= 1.22 && rng() < 0.55) {
+            if (satelliteDripsSpawned < maxSatelliteDrips && distFactor < 0.55 && r >= 1.22 * bs && rng() < 0.55) {
                 satelliteDripsSpawned++;
                 addDripCandidate(fx, fy, r, 50 + Math.round(rng() * 110), 0.72 + rng() * 0.50);
             }

@@ -7,7 +7,9 @@ import {
     pickPaletteTone,
     resolvePalette,
     resolveHitWeight,
-    resolveScaleProfile
+    resolveScaleProfile,
+    resolveBulkProfile,
+    resolveGridDropScale
 } from "../../data/SplatterProfiles.mjs";
 import {
     collectSceneWaterZones,
@@ -215,7 +217,9 @@ export function createSplatterBurstParticles(opts, maxCount = 150, rng = Math.ra
 
     // FLUID CREATURES (Two-stage airborne circle -> landed ground smear)
     const baseCounts = { slashing: 22, piercing: 9, bludgeoning: 26 };
-    const totalIntensity = weightCfg.mult * sizeScale * scaleCfg.dropletMult * volumeMult;
+    const bulk = resolveBulkProfile(tokenRadius);
+    const dropScale = bulk.sizeMult * resolveGridDropScale();
+    const totalIntensity = weightCfg.mult * sizeScale * scaleCfg.dropletMult * volumeMult * bulk.countMult;
     const rawCount = weightCfg.isGraze
         ? Math.max(2, Math.round((2 + Math.floor(rng() * 3)) * scaleCfg.dropletMult * volumeMult))
         : Math.max(3, Math.round((baseCounts[weapon] || 20) * totalIntensity));
@@ -254,6 +258,7 @@ export function createSplatterBurstParticles(opts, maxCount = 150, rng = Math.ra
             delay = Math.floor(rng() * (weightCfg.isGraze ? 3 : 6));
             smearFactor = weightCfg.isGraze ? 0.60 : 0.72;
         }
+        dropSize *= dropScale;
 
         let allowUnderToken = !weightCfg.isGraze && (i % 4 === 1 || rng() < 0.18);
         const spawnAngle = dir + (rng() - 0.5) * (weightCfg.isGraze ? 0.22 : (allowUnderToken ? 0.85 : 0.42));
