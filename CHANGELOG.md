@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.1] - 2026-12-06
+
+- Fixed a bug causing particles and floor stains to stop at cap, causing no new blood to be shed.
+- Clearing scene blood now removes floor stains and token wounds on all connected players' screens.
+- Prevented duplicate defeated-status toggles when healing NPCs in Pathfinder 2e.
+- Simplified settings preview buttons and tightened settings and color override text.
+
 ## [1.0.0] - 2026-12-02
 
 Initial public release on Foundry VTT.
