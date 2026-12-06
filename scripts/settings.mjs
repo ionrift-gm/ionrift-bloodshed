@@ -15,8 +15,6 @@ import {
 } from "./services/ScreenImpactService.mjs";
 import {
     previewNearDeathSensory,
-    previewTurnPulseSensory,
-    previewKnockoutSensory,
     clearSensoryState
 } from "./services/NearDeathSensoryService.mjs";
 import { SplatterController } from "./services/SplatterController.mjs";
@@ -45,14 +43,14 @@ export class ClearSplatterMenuApp extends BaseMenuApp {
                 }
             }
         }
-        globalThis.ui?.notifications?.info?.("Cleared blood stains and battle debris from the active scene.");
+        globalThis.ui?.notifications?.info?.("Cleared all blood stains and effects from the scene.");
         return this;
     }
 }
 
 export const BLOODSHED_SETTINGS_GROUPS = [
     {
-        title: "Blood Stains & Trails",
+        title: "Blood particles & Trails",
         icon: "fas fa-droplet",
         keys: [
             SETTINGS.SPLATTER_ENABLED,
@@ -63,7 +61,7 @@ export const BLOODSHED_SETTINGS_GROUPS = [
         ]
     },
     {
-        title: "Token Wounds & Impact",
+        title: "Token wounds & impact",
         icon: "fas fa-user-injured",
         keys: [
             SETTINGS.TOKEN_MARKS_ENABLED,
@@ -72,7 +70,7 @@ export const BLOODSHED_SETTINGS_GROUPS = [
         ]
     },
     {
-        title: "Camera Shake & Vignette",
+        title: "Camera shakes & vignette",
         icon: "fas fa-burst",
         keys: [
             SETTINGS.SCREEN_SHAKE_ENABLED,
@@ -83,7 +81,7 @@ export const BLOODSHED_SETTINGS_GROUPS = [
         ]
     },
     {
-        title: "Client Preferences",
+        title: "Client prefs",
         icon: "fas fa-sliders",
         keys: [
             SETTINGS.SCREEN_SHAKE_CLIENT,
@@ -100,7 +98,7 @@ export const BLOODSHED_SETTINGS_GROUPS = [
         ]
     },
     {
-        title: "Scene Maintenance",
+        title: "Clean up",
         icon: "fas fa-broom",
         keys: ["clearSplatterMenu"]
     }
@@ -145,16 +143,16 @@ export const BLOODSHED_PROFILE_KEYS = [
 ];
 
 const PROFILE_KEY_LABELS = {
-    [SETTINGS.SPLATTER_INTENSITY]: "Bloodshed Scale",
+    [SETTINGS.SPLATTER_INTENSITY]: "Bloodshed scale",
     [SETTINGS.MORE_BLOOD_ENABLED]: "More Blood",
-    [SETTINGS.MOVEMENT_TRAILS_ENABLED]: "Wounded Movement Trails",
-    [SETTINGS.TOKEN_MARKS_ENABLED]: "Token Wounds & Scars",
-    [SETTINGS.TOKEN_SHAKE_ENABLED]: "Token Impact Shake",
-    [SETTINGS.DEATH_DESATURATION_ENABLED]: "Desaturate Defeated Tokens",
-    [SETTINGS.SCREEN_SHAKE_ENABLED]: "Impact Screen Shake",
-    [SETTINGS.AOE_SHAKE_ENABLED]: "AoE Blast Wave Shake",
-    [SETTINGS.DAMAGE_VIGNETTE_ENABLED]: "Damage Flash Vignette",
-    [SETTINGS.NEAR_DEATH_SENSORY_ENABLED]: "Near-Death Sensory State"
+    [SETTINGS.MOVEMENT_TRAILS_ENABLED]: "Wounded trails",
+    [SETTINGS.TOKEN_MARKS_ENABLED]: "Token wounds & scars",
+    [SETTINGS.TOKEN_SHAKE_ENABLED]: "Token impact shake",
+    [SETTINGS.DEATH_DESATURATION_ENABLED]: "Desaturate defeated tokens",
+    [SETTINGS.SCREEN_SHAKE_ENABLED]: "Impact screen shake",
+    [SETTINGS.AOE_SHAKE_ENABLED]: "AoE camera shake",
+    [SETTINGS.DAMAGE_VIGNETTE_ENABLED]: "Damage vignette",
+    [SETTINGS.NEAR_DEATH_SENSORY_ENABLED]: "'Near-Death' sensory state"
 };
 
 const SPLATTER_SCALE_LABELS = {
@@ -168,7 +166,7 @@ export const BLOODSHED_QUICK_SETUP_PROFILES = [
         id: "lightweight",
         label: "Lightweight",
         icon: "fas fa-feather",
-        desc: "Grounded floor stains and token wounds. No camera shake, trails, or near-death effects.",
+        desc: "Floor stains, token wounds, no camera shakes, no blood trails or 'near-death' effects",
         values: {
             [SETTINGS.SPLATTER_INTENSITY]: SPLATTER_INTENSITY.GROUNDED,
             [SETTINGS.MORE_BLOOD_ENABLED]: false,
@@ -186,7 +184,7 @@ export const BLOODSHED_QUICK_SETUP_PROFILES = [
         id: "standard",
         label: "Standard",
         icon: "fas fa-droplet",
-        desc: "The default mix: visceral blood spray, trails, token recoil, camera impacts, and near-death effects.",
+        desc: "Standard blood particles, blood trails, token shakes, camera impacts and 'near-death' effects",
         values: {
             [SETTINGS.SPLATTER_INTENSITY]: SPLATTER_INTENSITY.VISCERAL,
             [SETTINGS.MORE_BLOOD_ENABLED]: false,
@@ -204,7 +202,7 @@ export const BLOODSHED_QUICK_SETUP_PROFILES = [
         id: "cinematic",
         label: "Cinematic",
         icon: "fas fa-film",
-        desc: "Cinematic reach with More Blood and every impact effect on.",
+        desc: "Same as default but blood sprays / particles go further and more of them",
         values: {
             [SETTINGS.SPLATTER_INTENSITY]: SPLATTER_INTENSITY.CINEMATIC,
             [SETTINGS.MORE_BLOOD_ENABLED]: true,
@@ -239,8 +237,8 @@ export function buildBloodshedProfileConfig() {
         moduleLabel: MODULE_LABEL,
         anchorKey: SETTINGS.SPLATTER_ENABLED,
         quickSetup: {
-            title: "Quick Setup",
-            subtitle: "World presets for spray scale, token wounds, and camera impact.",
+            title: "Preset settings",
+            subtitle: "Presets for particle scales, token wounds and camera effects",
             profiles: BLOODSHED_QUICK_SETUP_PROFILES,
             profileKeys: BLOODSHED_PROFILE_KEYS,
             keyLabels: PROFILE_KEY_LABELS,
@@ -275,8 +273,8 @@ export function registerLibraryFooter() {
 export function registerSettings() {
     // ── 1. Blood Stains & Trails ───────────────────────────
     game.settings.register(MODULE_ID, SETTINGS.SPLATTER_ENABLED, {
-        name: "Blood & Battle Debris",
-        hint: "Show directional blood spray, floor stains, and battle debris when tokens take damage.",
+        name: "Blood & Shrapnel",
+        hint: "Show blood particles and sprays, floor stains and shrapnel when tokens take damage",
         scope: "world",
         config: true,
         restricted: true,
@@ -289,8 +287,8 @@ export function registerSettings() {
     });
 
     game.settings.register(MODULE_ID, SETTINGS.SPLATTER_INTENSITY, {
-        name: "Bloodshed Scale",
-        hint: "Controls overall spray reach, slice length, and droplet density across all hit weights.",
+        name: "Bloodshed scale",
+        hint: "Particle and spray reach, particle count cap / density.",
         scope: "world",
         config: true,
         restricted: true,
@@ -314,8 +312,8 @@ export function registerSettings() {
     });
 
     game.settings.register(MODULE_ID, SETTINGS.MOVEMENT_TRAILS_ENABLED, {
-        name: "Wounded Movement Trails",
-        hint: "Leave fresh wound smears and directional drops behind injured tokens as they move, subsiding over distance and time.",
+        name: "Wounded trails",
+        hint: "Leave a trail of blood on the ground when freshly injured tokens move around the battle field (subsides over distance and time)",
         scope: "world",
         config: true,
         restricted: true,
@@ -334,9 +332,9 @@ export function registerSettings() {
 
     if (typeof game.settings?.registerMenu === "function") {
         game.settings.registerMenu(MODULE_ID, "bloodColorsMenu", {
-            name: "Blood Colors & Overrides",
+            name: "Blood color overrides",
             label: "Configure Blood Colors",
-            hint: "Customize blood and debris colors by creature type, or audit individual token overrides across scenes.",
+            hint: "Override blood and shrapnel colors by creature type and audit all individual token overrides across the world",
             icon: "fas fa-palette",
             type: BloodPaletteApp,
             restricted: true
@@ -345,8 +343,8 @@ export function registerSettings() {
 
     // ── 2. Token Wounds & Impact ─────────────────────────────
     game.settings.register(MODULE_ID, SETTINGS.TOKEN_MARKS_ENABLED, {
-        name: "Token Wounds & Scars",
-        hint: "Stamp wound slashes, impact bruising, and battle scars directly onto damaged tokens.",
+        name: "Token wounds & scars",
+        hint: "Mark wound slashes, bludgeoning and piercing scars onto tokens",
         scope: "world",
         config: true,
         restricted: true,
@@ -356,8 +354,8 @@ export function registerSettings() {
     });
 
     game.settings.register(MODULE_ID, SETTINGS.TOKEN_SHAKE_ENABLED, {
-        name: "Token Impact Shake",
-        hint: "Shake and recoil tokens when they take damage, scaled by hit severity and comparative creature size.",
+        name: "Token impact shake",
+        hint: "Shakes and moves the token when receiving hits (proportional to amount of damage)",
         scope: "world",
         config: true,
         restricted: true,
@@ -367,8 +365,8 @@ export function registerSettings() {
     });
 
     game.settings.register(MODULE_ID, SETTINGS.DEATH_DESATURATION_ENABLED, {
-        name: "Desaturate Defeated Tokens",
-        hint: "Drain defeated token portraits to 70% grayscale while keeping blood wounds and drips in full color.",
+        name: "Desaturate defeated tokens",
+        hint: "Desaturate tokens to 70% but keeps the blood wounds at full color",
         scope: "world",
         config: true,
         restricted: true,
@@ -379,8 +377,8 @@ export function registerSettings() {
 
     // ── 3. Camera Shake & Vignette ───────────────────────────
     game.settings.register(MODULE_ID, SETTINGS.SCREEN_SHAKE_ENABLED, {
-        name: "Impact Screen Shake",
-        hint: "Jolt the camera when a combatant takes a heavy blow, critical hit, or fatal strike.",
+        name: "Impact screen shake",
+        hint: "Shake the camera when owned tokens take damage",
         scope: "world",
         config: true,
         restricted: true,
@@ -389,8 +387,8 @@ export function registerSettings() {
     });
 
     game.settings.register(MODULE_ID, SETTINGS.AOE_SHAKE_ENABLED, {
-        name: "AoE Blast Wave Shake",
-        hint: "Trigger a heavier shockwave across the scene when multiple combatants take heavy damage at once.",
+        name: "AoE camera shake",
+        hint: "Heavier camera shake when multiple tokens owned by the same player receive damage around the same moment",
         scope: "world",
         config: true,
         restricted: true,
@@ -399,8 +397,8 @@ export function registerSettings() {
     });
 
     game.settings.register(MODULE_ID, SETTINGS.DAMAGE_VIGNETTE_ENABLED, {
-        name: "Damage Flash Vignette",
-        hint: "Flash a crimson peripheral border when a combatant takes heavy or fatal damage.",
+        name: "Damage vignette",
+        hint: "Flash/pulse a red vignette when owned token takes heavy damage",
         scope: "world",
         config: true,
         restricted: true,
@@ -409,8 +407,8 @@ export function registerSettings() {
     });
 
     game.settings.register(MODULE_ID, SETTINGS.NEAR_DEATH_SENSORY_ENABLED, {
-        name: "Near-Death Sensory State",
-        hint: "Brief tunnel blur, camera sway, and muffled heartbeat when a combatant drops to 25% HP or below, then a calm edge frame that pulses on their turn.",
+        name: "'Near-Death' sensory state",
+        hint: "Camera sway and blur when a token drops past ~25% HP, short sequence then a calm 'reminder' pulses when their turn in combat returns",
         scope: "world",
         config: true,
         restricted: true,
@@ -420,8 +418,8 @@ export function registerSettings() {
     });
 
     game.settings.register(MODULE_ID, SETTINGS.SCREEN_SHAKE_RECIPIENT, {
-        name: "Camera Impact Recipients",
-        hint: "Choose which connected users feel single-target camera shake and crimson vignette flashes.",
+        name: "Camera impact recipients",
+        hint: "select which users receive camera shakes and vignette pulses",
         scope: "world",
         config: true,
         restricted: true,
@@ -436,8 +434,8 @@ export function registerSettings() {
 
     // ── 4. Client Preferences ────────────────────────────────
     game.settings.register(MODULE_ID, SETTINGS.SCREEN_SHAKE_CLIENT, {
-        name: "Personal Screen Shake",
-        hint: "Allow camera shake effects on your screen. Uncheck to opt out locally for motion comfort.",
+        name: "Personal screen shake",
+        hint: "Allow camera shakes on your machine (uncheck to opt out for comfort)",
         scope: "client",
         config: true,
         type: Boolean,
@@ -445,8 +443,8 @@ export function registerSettings() {
     });
 
     game.settings.register(MODULE_ID, SETTINGS.DAMAGE_VIGNETTE_CLIENT, {
-        name: "Personal Damage Vignette",
-        hint: "Allow crimson peripheral flashes on your screen when taking heavy damage.",
+        name: "Personal damage vignette",
+        hint: "Allow a red vignette flash/pulse when taking heavy damage",
         scope: "client",
         config: true,
         type: Boolean,
@@ -454,8 +452,8 @@ export function registerSettings() {
     });
 
     game.settings.register(MODULE_ID, SETTINGS.NEAR_DEATH_SENSORY_CLIENT, {
-        name: "Personal Near-Death Sensory Effects",
-        hint: "Allow peripheral blur, slow camera sway, and heartbeat audio when your character is in critical health.",
+        name: "Personal 'Near-death' effect",
+        hint: "Allow camera sway, blur when your character drops to critical health",
         scope: "client",
         config: true,
         type: Boolean,
@@ -465,8 +463,8 @@ export function registerSettings() {
 
     // ── 5. Performance ───────────────────────────────────────
     game.settings.register(MODULE_ID, SETTINGS.PERFORMANCE_MODE, {
-        name: "Effects Quality",
-        hint: "Reduced drops near-death blur and sway, halves camera shake, caps live droplets, and lowers floor stain detail.",
+        name: "Effects quality",
+        hint: "Reduces the 'near-death' blur and sway. Reduces particle counts and lowers floor stain detail level.",
         scope: "client",
         config: true,
         type: String,
@@ -486,8 +484,8 @@ export function registerSettings() {
     if (typeof game.settings?.registerMenu === "function") {
         game.settings.registerMenu(MODULE_ID, "performanceCheckMenu", {
             name: "Performance Check",
-            label: "Run Performance Check",
-            hint: "Plays a short sequence of test effects on your screen and reports frame times.",
+            label: "Run performance check",
+            hint: "Runs a short benchmark to collect performance metrics.",
             icon: "fas fa-gauge-high",
             type: PerformanceCheckApp,
             restricted: false
@@ -497,9 +495,9 @@ export function registerSettings() {
     // ── 6. Scene Maintenance ─────────────────────────────────
     if (typeof game.settings?.registerMenu === "function") {
         game.settings.registerMenu(MODULE_ID, "clearSplatterMenu", {
-            name: "Clear Scene Blood",
-            label: "Clear Scene Blood",
-            hint: "Remove all floor blood stains, battle debris, and token wounds from the active scene.",
+            name: "Clear scene blood",
+            label: "Clear scene blood",
+            hint: "Removes all blood effects and token wounds from the scene",
             icon: "fas fa-broom",
             type: ClearSplatterMenuApp,
             restricted: true
@@ -588,7 +586,7 @@ function _notifyPreview(controllers, key) {
 
 /**
  * Inject inline Preview buttons beside the token shake, screen shake, AoE blast shake,
- * and damage flash vignette toggles in the Ionrift Bloodshed settings panel.
+ * damage flash vignette, and near-death sensory state toggles in the Ionrift Bloodshed settings panel.
  *
  * @param {ParentNode} form
  * @param {HTMLElement|null} [root=null]
@@ -603,7 +601,6 @@ export function injectShakePreviewButtons(form, root = null) {
             key: SETTINGS.TOKEN_SHAKE_ENABLED,
             previewId: "tokenShake",
             label: "Preview",
-            title: "Preview token impact recoil on the selected or first scene token",
             onClick: () => {
                 const tok = globalThis.canvas?.tokens?.controlled?.[0]
                     ?? globalThis.canvas?.tokens?.placeables?.[0]
@@ -616,14 +613,12 @@ export function injectShakePreviewButtons(form, root = null) {
                         scaleMode: getSetting(SETTINGS.SPLATTER_INTENSITY)
                     });
                 }
-                globalThis.ui?.notifications?.info?.("Previewing token impact shake.");
             }
         },
         {
             key: SETTINGS.SCREEN_SHAKE_ENABLED,
             previewId: "screenShake",
             label: "Preview",
-            title: "Preview single-target camera impact shake",
             onClick: () => {
                 previewScreenShake({
                     scaleMode: getSetting(SETTINGS.SPLATTER_INTENSITY),
@@ -635,7 +630,6 @@ export function injectShakePreviewButtons(form, root = null) {
             key: SETTINGS.AOE_SHAKE_ENABLED,
             previewId: "aoeShake",
             label: "Preview",
-            title: "Preview AoE blast wave tremor",
             onClick: () => {
                 previewAoeShake({
                     scaleMode: getSetting(SETTINGS.SPLATTER_INTENSITY),
@@ -647,7 +641,6 @@ export function injectShakePreviewButtons(form, root = null) {
             key: SETTINGS.DAMAGE_VIGNETTE_ENABLED,
             previewId: "damageVignette",
             label: "Preview",
-            title: "Preview crimson damage flash vignette",
             onClick: () => {
                 previewDamageVignette({
                     scaleMode: getSetting(SETTINGS.SPLATTER_INTENSITY)
@@ -658,31 +651,8 @@ export function injectShakePreviewButtons(form, root = null) {
             key: SETTINGS.NEAR_DEATH_SENSORY_ENABLED,
             previewId: "nearDeathSensory",
             label: "Preview",
-            title: "Preview near-death shock wave (peripheral blur, sway, heartbeat, then calm acclimation)",
             onClick: () => {
                 previewNearDeathSensory({
-                    appElement: windowEl
-                });
-            }
-        },
-        {
-            key: SETTINGS.NEAR_DEATH_SENSORY_ENABLED,
-            previewId: "nearDeathTurnPulse",
-            label: "Turn Pulse",
-            title: "Preview the brief 2-beat reminder pulse that triggers when your combat turn begins at critical health",
-            onClick: () => {
-                previewTurnPulseSensory({
-                    appElement: windowEl
-                });
-            }
-        },
-        {
-            key: SETTINGS.NEAR_DEATH_SENSORY_ENABLED,
-            previewId: "nearDeathKnockout",
-            label: "Knockout",
-            title: "Preview 0 HP unconscious blackout tunnel shock before settling",
-            onClick: () => {
-                previewKnockoutSensory({
                     appElement: windowEl
                 });
             }
@@ -698,7 +668,6 @@ export function injectShakePreviewButtons(form, root = null) {
         btn.type = "button";
         btn.className = `${MODULE_ID}-preview-btn`;
         btn.dataset.bloodshedPreview = spec.previewId;
-        btn.title = spec.title;
         btn.style.cssText = [
             "flex: 0 0 auto",
             "width: auto",

@@ -35,7 +35,7 @@ export function renderPerformanceReportHtml(check, snapshot) {
     const rows = [
         _row("No effects", fmt(check.idle)),
         _row("Effects playing", fmt(check.effects)),
-        _row("Effects Quality", snapshot.performanceMode === "reduced" ? "Reduced" : "Full"),
+        _row("Effects quality", snapshot.performanceMode === "reduced" ? "Reduced" : "Full"),
         _row("Scene size", scene.width ? `${scene.width} x ${scene.height}` : "No scene"),
         _row("Floor stain memory", floor.ready ? `${floor.gpuMemoryMb} MB (${floor.texture})` : "Not created yet"),
         _row("Stored strikes", `${snapshot.history?.events ?? 0} (${snapshot.history?.approxKb ?? 0} KB)`),
@@ -85,7 +85,7 @@ async function _showReport(check, snapshot) {
         return;
     }
     await DialogV2.wait({
-        window: { title: "Bloodshed Performance Check", icon: "fas fa-gauge-high" },
+        window: { title: "Bloodshed performance check", icon: "fas fa-gauge-high" },
         classes: ["ionrift-window", "ionrift-bloodshed-perf-dialog"],
         position: { width: 480 },
         content: html,

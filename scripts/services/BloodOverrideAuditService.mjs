@@ -24,8 +24,8 @@ export const TOKEN_BLOOD_CHOICES = [
     { value: "plant", label: "Plant & Fungus" },
     { value: "construct", label: "Construct & Stone (Dry)" },
     { value: "skeleton", label: "Skeleton & Bone (Dry)" },
-    { value: "customFluid", label: "Custom Fluid Color" },
-    { value: "customDry", label: "Custom Shrapnel Color" },
+    { value: "customFluid", label: "Custom fluid color" },
+    { value: "customDry", label: "Custom shrapnel color" },
     { value: "none", label: "Bloodless (Off)" }
 ];
 
@@ -110,7 +110,7 @@ export function buildCreaturePaletteRows() {
             label: arch.label,
             subtitle: arch.subtitle,
             material: arch.material,
-            materialLabel: arch.material === "dry" ? "Dry Debris" : "Fluid",
+            materialLabel: arch.material === "dry" ? "Dry shrapnel" : "Fluid",
             defaultHex: arch.defaultHex,
             colorHex,
             muted,
@@ -169,7 +169,7 @@ export function scanWorldBloodOverrides({ query = "" } = {}) {
             uuid: actor.uuid ?? null,
             name: actor.name || proto.name || "Actor",
             img: proto.texture?.src || actor.img || "icons/svg/mystery-man.svg",
-            scopeLabel: "Prototype Token",
+            scopeLabel: "Prototype token",
             sceneName: null,
             isCurrentScene: false,
             mode: ovr.mode,

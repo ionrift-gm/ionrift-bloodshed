@@ -37,7 +37,7 @@ export function injectTokenBloodConfig(app, html) {
                 <input type="color" name="flags.${MODULE_ID}.${FLAGS.BLOOD_COLOR}" value="${initialColor}" style="flex:0 0 44px; ${isCustom ? "" : "display:none;"}" />
                 <input type="hidden" name="flags.${MODULE_ID}.${FLAGS.NO_SPLATTER}" data-dtype="Boolean" value="${effectiveMode === "none" ? "true" : "false"}" />
             </div>
-            <p class="hint">Override creature blood color, dry debris, or disable blood effects for this token.</p>
+            <p class="hint">Override creature blood color, shrapnel or disable blood effects for this token.</p>
         </div>
     `;
 

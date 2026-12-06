@@ -319,7 +319,7 @@ export const CREATURE_BLOOD_ARCHETYPES = [
     {
         key: "humanoid",
         label: "Humanoid & Beast",
-        subtitle: "Humans, ancestry folk, beasts, giants, dragons, and monstrosities.",
+        subtitle: "Humans, fae, beasts, giants, dragons and monstrosities.",
         material: "fluid",
         defaultHex: "#9e1322"
     },
@@ -333,35 +333,35 @@ export const CREATURE_BLOOD_ARCHETYPES = [
     {
         key: "celestial",
         label: "Celestial",
-        subtitle: "Angels, archons, devas, solars, and pegasi.",
+        subtitle: "Angles, devas, archons etc..",
         material: "fluid",
         defaultHex: "#991b1b"
     },
     {
         key: "ooze",
         label: "Ooze & Slime",
-        subtitle: "Slimes, jellies, puddings, and gelatinous cubes.",
+        subtitle: "Slimes, jellies, gelatinous cubes and puddings.",
         material: "fluid",
         defaultHex: "#15803d"
     },
     {
         key: "aberration",
         label: "Aberration",
-        subtitle: "Beholders, mind flayers, aboleths, and star spawn.",
+        subtitle: "Aboleths, chuuls, gibbering mouthers etc.",
         material: "fluid",
         defaultHex: "#581c87"
     },
     {
         key: "plant",
         label: "Plant & Fungus",
-        subtitle: "Blights, treants, myconids, and shambling mounds.",
+        subtitle: "Treants, fungus folk, shambling mounds etc...",
         material: "fluid",
         defaultHex: "#365314"
     },
     {
         key: "construct",
         label: "Construct & Stone",
-        subtitle: "Golems, automatons, animated armor, and gargoyles.",
+        subtitle: "Golems, automatons, constructs, gargoyles",
         material: "dry",
         dryKind: "construct",
         defaultHex: "#181c24"
@@ -369,7 +369,7 @@ export const CREATURE_BLOOD_ARCHETYPES = [
     {
         key: "skeleton",
         label: "Skeleton & Bone",
-        subtitle: "Skeletons, liches, demiliches, and mummies.",
+        subtitle: "Skeletons, liches, mummies.",
         material: "dry",
         dryKind: "skeleton",
         defaultHex: "#d6d3d1"

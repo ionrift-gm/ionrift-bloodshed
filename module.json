@@ -1,7 +1,7 @@
 {
     "id": "ionrift-bloodshed",
     "title": "Ionrift Bloodshed",
-    "description": "Directional blood spray, combat wounds, and persistent battle stains for Foundry VTT. Ballistic droplet bursts and floor decals reactive to attack angles, damage types, and creature biology. System-agnostic.",
+    "description": "Particle based blood sprays, floor marks, token combat wounds. Sprays based on damage types (Slashing, bludgeoning, piercing)",
     "readme": "https://raw.githubusercontent.com/ionrift-gm/ionrift-bloodshed/main/README.md",
     "version": "1.0.0",
     "url": "https://github.com/ionrift-gm/ionrift-bloodshed",

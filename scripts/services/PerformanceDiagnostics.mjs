@@ -68,19 +68,19 @@ export function classifyFrameCheck(check, performanceMode = getPerformanceMode()
     if (idleP95 > LONG_FRAME_MS) {
         return {
             level: "baseline",
-            text: "This screen is already slow with no effects playing. The scene or browser is the bottleneck, not Bloodshed's effects."
+            text: "The scene is running slow with no effect playing. The scene or browser/machine is the bottleneck (not Bloodshed effects)"
         };
     }
     if (fxP95 <= 25) {
-        return { level: "smooth", text: "Effects played smoothly on this screen." };
+        return { level: "smooth", text: "Effects observed to run smoothly on this screen" };
     }
     const tip = performanceMode === "reduced"
-        ? "Turning off Personal Screen Shake or Near-Death effects will lighten it further."
-        : "Setting Effects Quality to Reduced should help.";
+        ? "Turning off 'Personal screen shake' and 'near-death' effects may help further."
+        : "Setting Effects quality to 'Reduced' should help";
     if (fxP95 <= LONG_FRAME_MS) {
-        return { level: "minor", text: `Some frames dropped while effects played. ${tip}` };
+        return { level: "minor", text: `Some frames dropped when running the benchmark. ${tip}` };
     }
-    return { level: "heavy", text: `Heavy stutter while effects played. ${tip}` };
+    return { level: "heavy", text: `Heavy stutter and frame drops observed by the benchmark. ${tip}` };
 }
 
 function _textureFootprint(rt) {

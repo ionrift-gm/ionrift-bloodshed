@@ -59,7 +59,7 @@ export function renderBloodPaletteAppHtml(state = {}) {
                 </div>
                 <div class="ibp-ramp" aria-hidden="true">${dots}</div>
                 <div class="ibp-row-controls">
-                    <input type="color" class="ibp-color-input" data-archetype-color="${_escape(row.key)}" value="${_escape(row.colorHex)}" title="Pick blood or debris color" ${row.muted ? "disabled" : ""} />
+                    <input type="color" class="ibp-color-input" data-archetype-color="${_escape(row.key)}" value="${_escape(row.colorHex)}" title="Pick blood or shrapnel color" ${row.muted ? "disabled" : ""} />
                     <code class="ibp-hex-code">${_escape(row.colorHex)}</code>
                     <label class="ionrift-toggle" title="Toggle blood effects for this creature">
                         <input type="checkbox" data-archetype-enabled="${_escape(row.key)}" ${row.enabled ? "checked" : ""} />
@@ -81,7 +81,7 @@ export function renderBloodPaletteAppHtml(state = {}) {
                 ? `<button type="button" class="ibp-icon-btn" data-action="panToken" data-token-id="${_escape(item.tokenId)}" title="Pan to token on canvas"><i class="fas fa-crosshairs"></i></button>`
                 : "";
             const activePill = item.isCurrentScene
-                ? `<span class="ibp-active-pill">Active Scene</span>`
+                ? `<span class="ibp-active-pill">Active scene</span>`
                 : "";
             return `
                 <div class="ibp-audit-row" data-override-id="${_escape(item.id)}">
@@ -112,12 +112,12 @@ export function renderBloodPaletteAppHtml(state = {}) {
             <div class="ibp-empty">
                 <i class="fas fa-droplet-slash"></i>
                 <p>No individual token or prototype blood overrides found.</p>
-                <span class="ibp-row-sub">Configure overrides from any Token or Prototype Token Appearance tab.</span>
+                <span class="ibp-row-sub">Config overrides from any token's appearance tab.</span>
             </div>`;
 
     const footerLeftHtml = activeTab === "palettes"
-        ? `<button type="button" class="ibp-btn ghost" data-action="resetAllPalettes" ${anyCustomized ? "" : "disabled"}><i class="fas fa-rotate-left"></i> Reset All Colors</button>`
-        : `<button type="button" class="ibp-btn danger" data-action="clearAllOverrides" ${auditTotal > 0 ? "" : "disabled"}><i class="fas fa-trash"></i> Clear All Overrides</button>`;
+        ? `<button type="button" class="ibp-btn ghost" data-action="resetAllPalettes" ${anyCustomized ? "" : "disabled"}><i class="fas fa-rotate-left"></i> Reset all colors</button>`
+        : `<button type="button" class="ibp-btn danger" data-action="clearAllOverrides" ${auditTotal > 0 ? "" : "disabled"}><i class="fas fa-trash"></i> Clear all overrides</button>`;
 
     return `
         <style>
@@ -422,7 +422,7 @@ export function renderBloodPaletteAppHtml(state = {}) {
             </div>
             <div class="ibp-panel">
                 ${activeTab === "palettes"
-                    ? `<p class="ibp-lead">Customize blood and debris colors per creature type, or disable blood effects for an entire creature group.</p>${paletteRowsHtml}`
+                    ? `<p class="ibp-lead">Customize blood/shrapnel color per creature type or disable blood effects for an entire creature group.</p>${paletteRowsHtml}`
                     : `<div class="ibp-search-bar">
                            <input type="text" class="ibp-search-input" data-audit-search value="${_escape(searchQuery)}" placeholder="Filter overridden actors and tokens..." />
                            <button type="button" class="ibp-icon-btn" data-action="refreshAudit" title="Refresh override list"><i class="fas fa-sync"></i></button>
@@ -441,7 +441,7 @@ export class BloodPaletteApp extends BaseMenuApp {
     static DEFAULT_OPTIONS = {
         id: "ionrift-bloodshed-palettes",
         window: {
-            title: "Blood Colors & Overrides",
+            title: "Blood color overrides",
             icon: "fas fa-palette",
             resizable: true
         },
@@ -454,7 +454,7 @@ export class BloodPaletteApp extends BaseMenuApp {
         return globalThis.foundry?.utils?.mergeObject
             ? globalThis.foundry.utils.mergeObject(base, {
                 id: "ionrift-bloodshed-palettes",
-                title: "Blood Colors & Overrides",
+                title: "Blood color overrides",
                 width: 660,
                 height: 580,
                 resizable: true,

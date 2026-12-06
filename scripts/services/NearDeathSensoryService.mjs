@@ -342,7 +342,6 @@ export function previewNearDeathSensory({ appElement = null } = {}) {
     setTimeout(() => {
         if (_currentPhase === SENSORY_PHASE.ACCLIMATED) clearSensoryState();
     }, ACUTE_NEAR_DEATH_MS + 1200);
-    globalThis.ui?.notifications?.info?.("Previewing Near-Death sensory shock (5.5s acute, then acclimated).");
     return true;
 }
 
@@ -352,7 +351,6 @@ export function previewTurnPulseSensory({ appElement = null } = {}) {
     setTimeout(() => {
         if (_currentPhase === SENSORY_PHASE.ACCLIMATED) clearSensoryState();
     }, TURN_PULSE_MS + 900);
-    globalThis.ui?.notifications?.info?.("Previewing Turn-Start Near-Death reminder pulse (2.6s).");
     return true;
 }
 
@@ -362,7 +360,6 @@ export function previewKnockoutSensory({ appElement = null } = {}) {
     setTimeout(() => {
         if (_currentPhase === SENSORY_PHASE.ACCLIMATED) clearSensoryState();
     }, ACUTE_UNCONSCIOUS_MS + 1200);
-    globalThis.ui?.notifications?.info?.("Previewing Knockout (0 HP) sensory sink (6.0s acute, then acclimated).");
     return true;
 }
 
