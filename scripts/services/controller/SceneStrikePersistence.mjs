@@ -318,11 +318,16 @@ export async function _clearSceneSplatter() {
     clearSceneActorsWounds();
     clearAllTokenShakes();
     const targetScene = canvas?.scene;
-    if (game.user?.isGM && targetScene?.unsetFlag) {
+    if (game.user?.isGM && (targetScene?.setFlag || targetScene?.unsetFlag)) {
         const queueKey = _sceneQueueKey(targetScene);
         const prev = _sceneHistoryWriteQueues.get(queueKey);
         const runUnset = async () => {
-            try { await targetScene.unsetFlag(MODULE_ID, FLAGS.SCENE_HISTORY); } catch {}
+            if (typeof targetScene.setFlag === "function") {
+                try { await targetScene.setFlag(MODULE_ID, FLAGS.SCENE_HISTORY, null); } catch {}
+            }
+            if (typeof targetScene.unsetFlag === "function") {
+                try { await targetScene.unsetFlag(MODULE_ID, FLAGS.SCENE_HISTORY); } catch {}
+            }
         };
         const next = prev ? prev.catch(() => {}).then(runUnset) : runUnset();
         const tracked = next.finally(() => {

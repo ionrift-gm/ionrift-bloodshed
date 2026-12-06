@@ -4,7 +4,6 @@
  */
 
 import {
-    MAX_STAMPS_PER_SCENE,
     MAX_ACTIVE_SHORE_RUNOFFS
 } from "../../data/constants.mjs";
 import {
@@ -286,7 +285,6 @@ export function _stampDecalBatch(particles, slices = [], now = _now()) {
         dryParticles.push(p);
     }
 
-    if (splatterState.stampCount >= MAX_STAMPS_PER_SCENE) return;
     if (!slices.length && !dryParticles.length) return;
 
     const renderer = canvas.app.renderer;
@@ -298,7 +296,6 @@ export function _stampDecalBatch(particles, slices = [], now = _now()) {
     const oy = splatterState.rtOrigin.y;
 
     for (const s of slices) {
-        if (splatterState.stampCount >= MAX_STAMPS_PER_SCENE) break;
         if (s.animKind === "puddle") {
             drawBluntCraterPuddleGfx(
                 gfx,
@@ -331,7 +328,6 @@ export function _stampDecalBatch(particles, slices = [], now = _now()) {
     }
 
     for (const p of dryParticles) {
-        if (splatterState.stampCount >= MAX_STAMPS_PER_SCENE) break;
         _drawLandedParticleToGfx(gfx, p);
         splatterState.stampCount++;
         drawn++;
@@ -391,7 +387,6 @@ export function _drawSpecsToGfx(gfx, specs, rng = Math.random) {
 
     if (Array.isArray(specs.immediatePuddles)) {
         for (const pud of specs.immediatePuddles) {
-            if (splatterState.stampCount >= MAX_STAMPS_PER_SCENE) break;
             const pudRng = pud.seed ? createSeededRng(pud.seed) : rng;
             drawBluntCraterPuddleGfx(gfx, pud.x - ox, pud.y - oy, pud.r, pud.angle, pud.palette, pudRng);
             splatterState.stampCount++;
@@ -401,7 +396,6 @@ export function _drawSpecsToGfx(gfx, specs, rng = Math.random) {
 
     if (Array.isArray(specs.immediateSmears)) {
         for (const sm of specs.immediateSmears) {
-            if (splatterState.stampCount >= MAX_STAMPS_PER_SCENE) break;
             const smRng = sm.seed ? createSeededRng(sm.seed) : rng;
             drawGroundSmearGfx(
                 gfx,
@@ -423,7 +417,6 @@ export function _drawSpecsToGfx(gfx, specs, rng = Math.random) {
 
     if (Array.isArray(specs.immediateShards)) {
         for (const sh of specs.immediateShards) {
-            if (splatterState.stampCount >= MAX_STAMPS_PER_SCENE) break;
             drawShrapnelShardGfx(
                 gfx,
                 sh.x - ox,

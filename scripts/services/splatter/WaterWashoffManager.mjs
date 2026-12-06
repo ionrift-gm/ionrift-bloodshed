@@ -6,7 +6,6 @@
 import {
     MODULE_ID,
     FLAGS,
-    MAX_STAMPS_PER_SCENE,
     WATER_PLUME_DURATION_MS,
     SHORE_SEEPAGE_DURATION_MS
 } from "../../data/constants.mjs";
@@ -572,7 +571,7 @@ export function _stepWaterAndShoreEffects(now, dtScale = 1.0, elapsedMs = 0) {
         }
     }
 
-    if (dryReadyRunoffs.length > 0 && splatterState.renderTexture && canvas?.app?.renderer && splatterState.stampCount < MAX_STAMPS_PER_SCENE) {
+    if (dryReadyRunoffs.length > 0 && splatterState.renderTexture && canvas?.app?.renderer) {
         const gfx = new PIXI.Graphics();
         const poolGfx = new PIXI.Graphics();
         gfx._poolGfx = poolGfx;

@@ -3,7 +3,6 @@
  * During animation Foundry steps `token.document.x/y` each frame, so it is the live position.
  */
 
-import { MAX_STAMPS_PER_SCENE } from "../../data/constants.mjs";
 import { drawRollingSmearSliceGfx } from "../SplatterRenderer.mjs";
 import { createSeededRng } from "../../utils/prng.mjs";
 import {
@@ -180,7 +179,6 @@ function _flushTrailRange(trail, toS, now) {
     let drawn = _drawSpecsToGfx(gfx, batch, trail.rng);
 
     for (const entry of trail.rollingSmears) {
-        if (splatterState.stampCount >= MAX_STAMPS_PER_SCENE && !entry.counted) continue;
         const n = drawRollingSmearSliceGfx(gfx, entry.spec, trail.drawnS, paintToS, ox, oy);
         if (n > 0) {
             drawn += n;

@@ -36,8 +36,13 @@ export class ClearSplatterMenuApp extends BaseMenuApp {
             clearDecals();
             clearSceneActorsWounds();
             clearAllTokenShakes();
-            if (game.user?.isGM && canvas?.scene?.unsetFlag) {
-                try { await canvas.scene.unsetFlag(MODULE_ID, FLAGS.SCENE_HISTORY); } catch {}
+            if (game.user?.isGM && canvas?.scene) {
+                if (typeof canvas.scene.setFlag === "function") {
+                    try { await canvas.scene.setFlag(MODULE_ID, FLAGS.SCENE_HISTORY, null); } catch {}
+                }
+                if (typeof canvas.scene.unsetFlag === "function") {
+                    try { await canvas.scene.unsetFlag(MODULE_ID, FLAGS.SCENE_HISTORY); } catch {}
+                }
             }
         }
         globalThis.ui?.notifications?.info?.("Cleared blood stains and battle debris from the active scene.");

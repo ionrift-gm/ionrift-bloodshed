@@ -530,9 +530,28 @@ export class SplatterController {
 
         updateScene(scene, changes) {
             if (!scene || scene.id !== canvas?.scene?.id) return;
-            const flagChanges = changes?.flags?.[MODULE_ID];
-            if (!flagChanges) return;
-            if (`-=${FLAGS.SCENE_HISTORY}` in flagChanges || flagChanges[FLAGS.SCENE_HISTORY] === null) {
+            const isForcedDeletion = (val) => Boolean(
+                val && (
+                    (globalThis.foundry?.data?.operators?.ForcedDeletion
+                        && val instanceof globalThis.foundry.data.operators.ForcedDeletion)
+                    || val?.__$OPERATOR$__ === "ForcedDeletion"
+                )
+            );
+            const rawFlags = changes?.flags;
+            const scopeRemoved = Boolean(
+                rawFlags && (`-=${MODULE_ID}` in rawFlags || isForcedDeletion(rawFlags[MODULE_ID]))
+            );
+            const flagChanges = rawFlags?.[MODULE_ID];
+            if (!scopeRemoved && !flagChanges) return;
+
+            const histVal = flagChanges?.[FLAGS.SCENE_HISTORY];
+            const historyCleared = scopeRemoved
+                || `-=${FLAGS.SCENE_HISTORY}` in (flagChanges ?? {})
+                || isForcedDeletion(histVal)
+                || histVal === null
+                || (Array.isArray(histVal) && histVal.length === 0);
+
+            if (historyCleared) {
                 _appliedHistorySeeds.clear();
                 clearDecals();
                 syncAllSceneTokenWounds({
@@ -541,7 +560,7 @@ export class SplatterController {
                 });
                 return;
             }
-            const updatedHistory = flagChanges[FLAGS.SCENE_HISTORY];
+            const updatedHistory = histVal;
             if (_isEnabled() && Array.isArray(updatedHistory) && updatedHistory.length > 0) {
                 _syncIncrementalSceneHistory(updatedHistory, wasRecentlyDamaged);
             }

@@ -171,6 +171,25 @@ export function _setTokenDeathDesaturation(token, amount) {
     }
 }
 
+function _getSharedStatusLocks() {
+    return (globalThis.__ionriftActorStatusLocks ??= new Set());
+}
+
+function _sharedStatusKey(actor, statusId = "dead") {
+    const base = actor?.uuid ?? `${actor?.id ?? "unknown"}:${actor?.token?.id ?? "base"}`;
+    return `${base}:${statusId}`;
+}
+
+function _onslaughtOwnsNpcDefeatStatus() {
+    try {
+        if (!globalThis.game?.modules?.get?.("ionrift-onslaught")?.active) return false;
+        if (!globalThis.game?.settings?.settings?.has?.("ionrift-onslaught.creatureHealthState")) return false;
+        return Boolean(globalThis.game.settings.get("ionrift-onslaught", "creatureHealthState"));
+    } catch {
+        return false;
+    }
+}
+
 function _isAuthoritativeMutationClient() {
     const activeGM = game?.users?.activeGM;
     if (activeGM) return game?.user?.id === activeGM.id;
@@ -236,12 +255,15 @@ async function _ensureDefeatedNpcOverlay(actor, targetToken = null) {
     if (!_isEligibleDefeatedNpc(resolvedActor, resolvedToken)) return false;
 
     const key = _actorKey(resolvedActor, resolvedToken);
-    if (_defeatOverlayLocks.has(key)) return false;
+    const defeatedId = globalThis.CONFIG?.specialStatusEffects?.DEFEATED ?? "dead";
+    const sharedKey = _sharedStatusKey(resolvedActor, defeatedId);
+    const sharedLocks = _getSharedStatusLocks();
+    if (_defeatOverlayLocks.has(key) || sharedLocks.has(sharedKey)) return false;
     _defeatOverlayLocks.add(key);
+    sharedLocks.add(sharedKey);
 
     try {
         if (!_isEligibleDefeatedNpc(resolvedActor, resolvedToken)) return false;
-        const defeatedId = globalThis.CONFIG?.specialStatusEffects?.DEFEATED ?? "dead";
         let changed = false;
 
         if (!_hasDefeatedOverlay(resolvedActor, resolvedToken)) {
@@ -279,12 +301,14 @@ async function _ensureDefeatedNpcOverlay(actor, targetToken = null) {
     } catch {
         return false;
     } finally {
+        sharedLocks.delete(sharedKey);
         _defeatOverlayLocks.delete(key);
     }
 }
 
 export function _scheduleDefeatedNpcOverlayAssurance(actor, targetToken = null, options = null) {
     if (!_isEnabled() || !_isAuthoritativeMutationClient()) return;
+    if (_onslaughtOwnsNpcDefeatStatus()) return;
     const resolvedToken = targetToken ?? _findTokenForActor(actor);
     const resolvedActor = resolvedToken?.actor ?? actor;
     if (!_isEligibleDefeatedNpc(resolvedActor, resolvedToken)) return;
@@ -317,6 +341,7 @@ export function _scheduleDefeatedNpcOverlayAssurance(actor, targetToken = null, 
 
 export function _clearDefeatedNpcOverlayOnHeal(actor, targetToken = null, options = null) {
     if (!_isEnabled() || !_isAuthoritativeMutationClient()) return;
+    if (_onslaughtOwnsNpcDefeatStatus()) return;
     const resolvedToken = targetToken ?? _findTokenForActor(actor);
     const resolvedActor = resolvedToken?.actor ?? actor;
     if (!resolvedActor || resolvedActor.hasPlayerOwner) return;
@@ -328,12 +353,13 @@ export function _clearDefeatedNpcOverlayOnHeal(actor, targetToken = null, option
     const key = _actorKey(resolvedActor, resolvedToken);
     _clearDefeatOverlayTimers(key);
 
-    const pf2eWillToggle = game?.system?.id === "pf2e"
+    const pf2eApplyDamageHeal = game?.system?.id === "pf2e"
         && typeof options?.damageTaken === "number"
         && options.damageTaken < 0
         && Boolean(resolvedToken?.combatant?.isDefeated);
 
-    const delayMs = pf2eWillToggle ? 260 : 40;
+    // Yield 260ms for applyDamage -> toggleDefeated, or 80ms on direct sheet/HUD heal
+    const delayMs = pf2eApplyDamageHeal ? 260 : (game?.system?.id === "pf2e" ? 80 : 40);
     const timerSet = new Set();
     _defeatOverlayTimers.set(key, timerSet);
 
@@ -342,9 +368,12 @@ export function _clearDefeatedNpcOverlayOnHeal(actor, targetToken = null, option
         if (timerSet.size === 0) _defeatOverlayTimers.delete(key);
         const hp = _readActorHp(resolvedActor);
         if (typeof hp !== "number" || hp <= 0) return;
-        if (_defeatOverlayLocks.has(key)) return;
 
         const defeatedId = globalThis.CONFIG?.specialStatusEffects?.DEFEATED ?? "dead";
+        const sharedKey = _sharedStatusKey(resolvedActor, defeatedId);
+        const sharedLocks = _getSharedStatusLocks();
+        if (_defeatOverlayLocks.has(key) || sharedLocks.has(sharedKey)) return;
+
         const hasStatus = Boolean(
             resolvedActor.statuses?.has?.(defeatedId)
             || resolvedActor.statuses?.has?.("dead")
@@ -352,14 +381,20 @@ export function _clearDefeatedNpcOverlayOnHeal(actor, targetToken = null, option
         if (!hasStatus && !resolvedToken?.combatant?.defeated) return;
 
         _defeatOverlayLocks.add(key);
+        sharedLocks.add(sharedKey);
         try {
-            if (hasStatus && typeof resolvedActor.toggleStatusEffect === "function") {
+            const liveHasStatus = Boolean(
+                resolvedActor.statuses?.has?.(defeatedId)
+                || resolvedActor.statuses?.has?.("dead")
+            );
+            if (liveHasStatus && typeof resolvedActor.toggleStatusEffect === "function") {
                 await resolvedActor.toggleStatusEffect(defeatedId, { overlay: true, active: false });
             }
             if (resolvedToken?.combatant?.defeated && typeof resolvedToken.combatant.update === "function") {
                 await resolvedToken.combatant.update({ defeated: false });
             }
         } catch {} finally {
+            sharedLocks.delete(sharedKey);
             _defeatOverlayLocks.delete(key);
         }
     }, delayMs);
@@ -516,7 +551,7 @@ export function _beginLethalOverlayHold(targetToken) {
             } else {
                 _setTokenDeathDesaturation(targetToken, 0);
             }
-            if (_isEligibleDefeatedNpc(targetToken.actor, targetToken) && !_hasDefeatedOverlay(targetToken.actor, targetToken)) {
+            if (!_onslaughtOwnsNpcDefeatStatus() && _isEligibleDefeatedNpc(targetToken.actor, targetToken) && !_hasDefeatedOverlay(targetToken.actor, targetToken)) {
                 void _ensureDefeatedNpcOverlay(targetToken.actor, targetToken);
             }
         } else {
@@ -564,7 +599,7 @@ export function _beginLethalOverlayHold(targetToken) {
         }
         if (!fadeAssuranceChecked) {
             fadeAssuranceChecked = true;
-            if (_isEligibleDefeatedNpc(targetToken.actor, targetToken) && !_hasDefeatedOverlay(targetToken.actor, targetToken)) {
+            if (!_onslaughtOwnsNpcDefeatStatus() && _isEligibleDefeatedNpc(targetToken.actor, targetToken) && !_hasDefeatedOverlay(targetToken.actor, targetToken)) {
                 void _ensureDefeatedNpcOverlay(targetToken.actor, targetToken);
             }
         }

@@ -5,8 +5,8 @@
  */
 
 import {
-    MAX_STAMPS_PER_SCENE,
-    MAX_ACTIVE_PARTICLES
+    MAX_ACTIVE_PARTICLES,
+    MAX_HISTORY_EVENTS
 } from "../data/constants.mjs";
 import {
     resolveBiologyKey,
@@ -118,7 +118,6 @@ splatterState.bindTickerFn = _bindTicker;
  */
 export function spawnSplatter(opts) {
     if (!opts || typeof opts.x !== "number" || typeof opts.y !== "number") return;
-    if (splatterState.stampCount >= MAX_STAMPS_PER_SCENE) return;
 
     if (!splatterState.renderTexture || splatterState.renderTexture.destroyed) {
         destroySplatter();
@@ -245,9 +244,7 @@ export function spawnSplatter(opts) {
     }
 
     // 3. Ballistic Droplet Spray (Fluid) or Bouncing Shrapnel Debris (Construct / Skeleton)
-    const remainingParticleBudget = Math.max(0, MAX_ACTIVE_PARTICLES - _activeParticles.length);
-    const remainingStampBudget = Math.max(0, MAX_STAMPS_PER_SCENE - splatterState.stampCount);
-    const maxCount = Math.min(remainingParticleBudget, remainingStampBudget);
+    const maxCount = Math.max(0, MAX_ACTIVE_PARTICLES - _activeParticles.length);
     if (maxCount > 0) {
         const burst = createSplatterBurstParticles({
             ...opts,
@@ -296,7 +293,6 @@ export function spawnSplatter(opts) {
  */
 export function spawnTrailSegment(opts) {
     if (!opts || !Array.isArray(opts.points) || opts.points.length < 2) return;
-    if (splatterState.stampCount >= MAX_STAMPS_PER_SCENE) return;
 
     if (!splatterState.renderTexture || splatterState.renderTexture.destroyed) {
         destroySplatter();
@@ -395,10 +391,13 @@ export function bakeHistoryBatch(events, options = {}) {
     const ox = splatterState.rtOrigin.x;
     const oy = splatterState.rtOrigin.y;
     const replayCarry = new Map();
+    const levelEvents = events.filter((ev) => ev && !(activeLevelId && ev.lvl && ev.lvl !== activeLevelId));
+    const boundedEvents = levelEvents.length > MAX_HISTORY_EVENTS
+        ? levelEvents.slice(-MAX_HISTORY_EVENTS)
+        : levelEvents;
 
-    for (const ev of events) {
-        if (!ev || splatterState.stampCount >= MAX_STAMPS_PER_SCENE) break;
-        if (activeLevelId && ev.lvl && ev.lvl !== activeLevelId) continue;
+    for (const ev of boundedEvents) {
+        if (!ev) continue;
         const rng = createSeededRng(ev.seed);
         const bioKey = ev.bio || "humanoid";
         if (bioKey === "incorporeal") continue;
@@ -470,7 +469,6 @@ export function bakeHistoryBatch(events, options = {}) {
                 }
             }
 
-            const remaining = Math.max(0, MAX_STAMPS_PER_SCENE - splatterState.stampCount);
             const burst = createSplatterBurstParticles({
                 x: ev.x,
                 y: ev.y,
@@ -483,7 +481,7 @@ export function bakeHistoryBatch(events, options = {}) {
                 swingParity,
                 swingTheta,
                 moreBlood
-            }, Math.min(MAX_ACTIVE_PARTICLES, remaining), rng);
+            }, MAX_ACTIVE_PARTICLES, rng);
 
             for (const p of burst) {
                 fastForwardParticle(p, rng);
@@ -675,7 +673,6 @@ function _bakeParticlesWithoutFlight(particles, rng) {
     gfx._poolGfx = poolGfx;
     let drawn = 0;
     for (const p of particles) {
-        if (splatterState.stampCount >= MAX_STAMPS_PER_SCENE) break;
         fastForwardParticle(p, rng);
         if (!p.isShrapnel && (p.landedInWater || (p.landedInSwash && (p.waterQuery?.signedDist ?? 0) >= -6.5))) continue;
         _drawLandedParticleToGfx(gfx, p, rng);
