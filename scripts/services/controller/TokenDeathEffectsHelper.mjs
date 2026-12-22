@@ -13,6 +13,7 @@ import {
     _readActorHp,
     _readActorMaxHp
 } from "./CombatStrikeResolver.mjs";
+import { peekPendingTokenImpactDelayMs } from "./ControllerStateTracker.mjs";
 
 const LETHAL_OVERLAY_HOLD_MS = 700;
 const LETHAL_OVERLAY_FADE_MS = 450;
@@ -325,7 +326,9 @@ export function _scheduleDefeatedNpcOverlayAssurance(actor, targetToken = null, 
         && options?.damageTaken !== undefined
         && Boolean(resolvedToken?.combatant && !resolvedToken.combatant.isDefeated);
 
-    const delays = pf2eWillToggle ? [260, 620] : [40, 280, 620];
+    const impactOffsetMs = options?._bloodshedImmediate ? 0 : peekPendingTokenImpactDelayMs(resolvedToken);
+    const baseDelays = pf2eWillToggle ? [260, 620] : [40, 280, 620];
+    const delays = baseDelays.map(d => d + impactOffsetMs);
     const timerSet = new Set();
     _defeatOverlayTimers.set(key, timerSet);
 
@@ -427,6 +430,7 @@ export function _syncTokenDeathDesaturation(token, actorOverride = null) {
     }
     // While an active lethal strike transition is animating desaturation, let it drive the ramp
     if (typeof token._bloodshedCancelOverlayHold === "function") return;
+    if (peekPendingTokenImpactDelayMs(token) > 0) return;
     _setTokenDeathDesaturation(token, DEATH_DESATURATION_AMOUNT);
 }
 
@@ -464,6 +468,7 @@ export function _beginLethalOverlayHold(targetToken) {
     let fadeAssuranceChecked = false;
     let cancelled = false;
     let pollTimer = null;
+    let attachedTicker = null;
 
     const collectTargetSprites = () => {
         const effects = targetToken.effects;
@@ -527,6 +532,12 @@ export function _beginLethalOverlayHold(targetToken) {
         if (pollTimer !== null) {
             clearInterval(pollTimer);
             pollTimer = null;
+        }
+        if (attachedTicker) {
+            try {
+                attachedTicker.remove(tick);
+            } catch {}
+            attachedTicker = null;
         }
         if (targetToken._bloodshedCancelOverlayHold === cancel) {
             delete targetToken._bloodshedCancelOverlayHold;
@@ -614,6 +625,11 @@ export function _beginLethalOverlayHold(targetToken) {
     };
 
     pollTimer = setInterval(tick, 30);
+    const ticker = globalThis.canvas?.app?.ticker;
+    if (ticker && typeof ticker.add === "function" && typeof ticker.remove === "function") {
+        attachedTicker = ticker;
+        ticker.add(tick);
+    }
 
     return {
         notifyStrikeExecuted() {

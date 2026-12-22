@@ -32,7 +32,23 @@ import {
     _cancelPendingStrikes
 } from "./TokenDeathEffectsHelper.mjs";
 import { resetTokenBleedTracker } from "./TokenBleedTracker.mjs";
-import { getSmearCarry, setSmearCarry } from "./ControllerStateTracker.mjs";
+import {
+    getSmearCarry,
+    setSmearCarry,
+    _pendingImpactDeferrals,
+    deferNextTokenImpact,
+    peekPendingTokenImpactDelayMs,
+    consumePendingTokenImpactDelayMs,
+    clearPendingTokenImpactDeferrals
+} from "./ControllerStateTracker.mjs";
+
+export {
+    _pendingImpactDeferrals,
+    deferNextTokenImpact,
+    peekPendingTokenImpactDelayMs,
+    consumePendingTokenImpactDelayMs,
+    clearPendingTokenImpactDeferrals
+};
 
 const IMPACT_SETTLE_GRACE_MS = 520;
 const IMPACT_DICE_TIMEOUT_MS = 8000;
@@ -45,6 +61,63 @@ export const _appliedHistorySeeds = new Set();
 
 /** @type {Map<string, number>} tokenId -> timestamp of last local movement trail */
 export const _recentTrailTokens = new Map();
+
+export function _scheduleDelayedTokenStrike(strikeContext, executeStrikeFn, delayMs) {
+    const { targetToken } = strikeContext;
+    const tokenId = targetToken?.id;
+    const waitMs = Math.max(0, Math.round(Number(delayMs) || 0));
+    if (waitMs <= 0) {
+        return Promise.resolve(executeStrikeFn(strikeContext));
+    }
+
+    let cancelled = false;
+    let timer = null;
+    let resolveDone = null;
+    const donePromise = new Promise(resolve => {
+        resolveDone = resolve;
+    });
+
+    const cleanup = () => {
+        if (timer !== null) {
+            clearTimeout(timer);
+            timer = null;
+        }
+        if (tokenId) {
+            const set = _pendingStrikeCancels.get(tokenId);
+            if (set) {
+                set.delete(cancel);
+                if (set.size === 0) _pendingStrikeCancels.delete(tokenId);
+            }
+        }
+    };
+
+    const cancel = () => {
+        cancelled = true;
+        cleanup();
+        resolveDone?.();
+    };
+
+    if (tokenId) {
+        let set = _pendingStrikeCancels.get(tokenId);
+        if (!set) {
+            set = new Set();
+            _pendingStrikeCancels.set(tokenId, set);
+        }
+        set.add(cancel);
+    }
+
+    timer = setTimeout(() => {
+        if (cancelled) return;
+        cleanup();
+        if (!targetToken?.destroyed && !targetToken?._destroyed) {
+            Promise.resolve(executeStrikeFn(strikeContext)).finally(() => resolveDone?.());
+        } else {
+            resolveDone?.();
+        }
+    }, waitMs);
+
+    return donePromise;
+}
 
 /** @type {number} Timestamp of the most recent diceSoNiceRollComplete event */
 let _lastDiceCompleteAt = 0;
@@ -185,10 +258,11 @@ export function _scheduleTokenStrikeWithGrace(strikeContext, executeStrikeFn) {
         if (cancelled) return;
         graceTimer = null;
 
+        const animDelay = Math.max(0, Math.round(Number(strikeContext?.animImpactDelayMs) || 0));
         const hadDiceInFlight = _hasActive3dDice();
         if (!hadDiceInFlight) {
-            const settleMs = _hadRecentCardOrDiceActivity(4500) ? IMPACT_SETTLE_GRACE_MS : 0;
-            fireAfterGrace(settleMs);
+            const baseSettle = _hadRecentCardOrDiceActivity(4500) ? IMPACT_SETTLE_GRACE_MS : 0;
+            fireAfterGrace(Math.max(baseSettle, Math.max(0, animDelay - 80)));
             return;
         }
 
@@ -311,6 +385,7 @@ export function _resetSceneHistoryWrites() {
 }
 
 export async function _clearSceneSplatter() {
+    clearPendingTokenImpactDeferrals();
     _cancelPendingStrikes();
     _appliedHistorySeeds.clear();
     resetTokenBleedTracker();

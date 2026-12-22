@@ -61,6 +61,8 @@ import {
     _ensureDsnObserver,
     _isDiceSoNiceActive,
     _scheduleTokenStrikeWithGrace,
+    _scheduleDelayedTokenStrike,
+    consumePendingTokenImpactDelayMs,
     _appendSceneHistory
 } from "./SceneStrikePersistence.mjs";
 
@@ -109,6 +111,10 @@ export async function triggerTokenStrike(actor, targetToken, damageAmount, newHp
         ? _beginLethalOverlayHold(targetToken)
         : null;
 
+    const animImpactDelayMs = options?._bloodshedImmediate
+        ? 0
+        : consumePendingTokenImpactDelayMs(targetToken);
+
     const strikeContext = {
         actor,
         targetToken,
@@ -126,10 +132,20 @@ export async function triggerTokenStrike(actor, targetToken, damageAmount, newHp
         weightKey,
         seed,
         lethalOverlayHold,
+        animImpactDelayMs,
         options
     };
 
-    if (options?._bloodshedImmediate || !_isDiceSoNiceActive()) {
+    if (options?._bloodshedImmediate) {
+        await executeTokenStrike(strikeContext);
+        return;
+    }
+
+    if (!_isDiceSoNiceActive()) {
+        if (animImpactDelayMs > 0) {
+            await _scheduleDelayedTokenStrike(strikeContext, executeTokenStrike, animImpactDelayMs);
+            return;
+        }
         await executeTokenStrike(strikeContext);
         return;
     }

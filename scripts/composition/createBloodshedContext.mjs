@@ -30,6 +30,10 @@ import {
     clearSensoryState
 } from "../services/NearDeathSensoryService.mjs";
 import { SplatterController } from "../services/SplatterController.mjs";
+import {
+    deferNextTokenImpact,
+    clearPendingTokenImpactDeferrals
+} from "../services/controller/SceneStrikePersistence.mjs";
 import { collectBloodshedDiagnostics, runFrameCheck } from "../services/PerformanceDiagnostics.mjs";
 import { scanWorldBloodOverrides } from "../services/BloodOverrideAuditService.mjs";
 import { BloodPaletteApp } from "../ui/BloodPaletteApp.mjs";
@@ -53,6 +57,14 @@ const splatterMethods = {
 
     clearTokenShakes() {
         clearAllTokenShakes();
+    },
+
+    deferNextImpact(targetTokenOrId, delayMs, opts) {
+        return deferNextTokenImpact(targetTokenOrId, delayMs, opts);
+    },
+
+    clearPendingImpacts(targetTokenOrId = null) {
+        clearPendingTokenImpactDeferrals(targetTokenOrId);
     },
 
     shakeScreen(opts) {

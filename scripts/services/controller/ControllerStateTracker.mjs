@@ -39,6 +39,104 @@ const _knownTokenPos = new Map();
 const _smearCarry = new Map();
 const SMEAR_CARRY_TTL_MS = 120000;
 
+/** @type {Map<string, Array<{ impactAt: number, expiresAt: number }>>} tokenId -> FIFO projectile/swing impact ETAs */
+export const _pendingImpactDeferrals = new Map();
+
+const _nowMs = () => (typeof performance?.now === "function" ? performance.now() : Date.now());
+
+function _extractDeferralTokenId(tokenOrId) {
+    if (!tokenOrId) return null;
+    if (typeof tokenOrId === "string") return tokenOrId;
+    return tokenOrId.id ?? tokenOrId.document?.id ?? tokenOrId._id ?? null;
+}
+
+/**
+ * Register an incoming weapon swing or projectile impact ETA for a target token so
+ * Bloodshed defers its blood burst, wound mark, shake, and lethal overlay until the
+ * strike visually lands on the token.
+ *
+ * @param {Token|TokenDocument|string} tokenOrId
+ * @param {number} delayMs - Milliseconds from now until visual contact
+ * @param {{ ttlMs?: number }} [opts]
+ * @returns {boolean}
+ */
+export function deferNextTokenImpact(tokenOrId, delayMs, { ttlMs = 2600 } = {}) {
+    const tokenId = _extractDeferralTokenId(tokenOrId);
+    const clampedDelay = Number(delayMs);
+    if (!tokenId || !Number.isFinite(clampedDelay) || clampedDelay <= 0) return false;
+
+    const now = _nowMs();
+    const safeDelay = Math.min(4000, Math.max(0, Math.round(clampedDelay)));
+    const safeTtl = Math.max(safeDelay + 600, Number(ttlMs) || 2600);
+    const queue = (_pendingImpactDeferrals.get(tokenId) ?? []).filter(entry => entry.expiresAt > now);
+    queue.push({
+        impactAt: now + safeDelay,
+        expiresAt: now + safeTtl
+    });
+    if (queue.length > 8) queue.splice(0, queue.length - 8);
+    _pendingImpactDeferrals.set(tokenId, queue);
+    return true;
+}
+
+/**
+ * Peek at the next unexpired impact ETA for `tokenOrId` without removing it, returning
+ * remaining milliseconds until visual contact (or 0 if none / already arrived).
+ *
+ * @param {Token|TokenDocument|string} tokenOrId
+ * @returns {number}
+ */
+export function peekPendingTokenImpactDelayMs(tokenOrId) {
+    const tokenId = _extractDeferralTokenId(tokenOrId);
+    if (!tokenId) return 0;
+    const queue = _pendingImpactDeferrals.get(tokenId);
+    if (!queue?.length) return 0;
+
+    const now = _nowMs();
+    while (queue.length > 0 && !(queue[0] && queue[0].expiresAt > now)) {
+        queue.shift();
+    }
+    if (queue.length === 0) {
+        _pendingImpactDeferrals.delete(tokenId);
+        return 0;
+    }
+    const remaining = Math.round(queue[0].impactAt - now);
+    return remaining > 8 ? remaining : 0;
+}
+
+/**
+ * Pop the next unexpired impact ETA for `tokenOrId` and return the remaining milliseconds to wait.
+ *
+ * @param {Token|TokenDocument|string} tokenOrId
+ * @returns {number}
+ */
+export function consumePendingTokenImpactDelayMs(tokenOrId) {
+    const tokenId = _extractDeferralTokenId(tokenOrId);
+    if (!tokenId) return 0;
+    const queue = _pendingImpactDeferrals.get(tokenId);
+    if (!queue?.length) return 0;
+
+    const now = _nowMs();
+    while (queue.length > 0) {
+        const entry = queue.shift();
+        if (entry && entry.expiresAt > now) {
+            if (queue.length === 0) _pendingImpactDeferrals.delete(tokenId);
+            const remaining = Math.round(entry.impactAt - now);
+            return remaining > 8 ? remaining : 0;
+        }
+    }
+    _pendingImpactDeferrals.delete(tokenId);
+    return 0;
+}
+
+export function clearPendingTokenImpactDeferrals(tokenOrId = null) {
+    const tokenId = _extractDeferralTokenId(tokenOrId);
+    if (tokenId) {
+        _pendingImpactDeferrals.delete(tokenId);
+        return;
+    }
+    _pendingImpactDeferrals.clear();
+}
+
 export function getSmearCarry(tokenId) {
     const entry = _smearCarry.get(tokenId);
     if (!entry) return null;
@@ -65,6 +163,7 @@ export function clearControllerTrackingState() {
     _preMoveTokenPos.clear();
     _knownTokenPos.clear();
     _smearCarry.clear();
+    _pendingImpactDeferrals.clear();
 }
 
 export function deleteTokenTrackingState(tokenId) {
@@ -72,6 +171,7 @@ export function deleteTokenTrackingState(tokenId) {
     _preMoveTokenPos.delete(tokenId);
     _knownTokenPos.delete(tokenId);
     _smearCarry.delete(tokenId);
+    _pendingImpactDeferrals.delete(tokenId);
 }
 
 export function recordPreUpdateActorHp(actorKey, hp) {

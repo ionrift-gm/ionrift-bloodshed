@@ -94,7 +94,8 @@ import {
     _ensureDsnObserver,
     _appendSceneHistory,
     _clearSceneSplatter,
-    _syncIncrementalSceneHistory
+    _syncIncrementalSceneHistory,
+    clearPendingTokenImpactDeferrals
 } from "./controller/SceneStrikePersistence.mjs";
 import {
     clearControllerTrackingState,
@@ -155,6 +156,7 @@ export class SplatterController {
             _appliedHistorySeeds.clear();
             _recentTrailTokens.clear();
             _defeatOverlayLocks.clear();
+            clearPendingTokenImpactDeferrals();
             _cancelPendingStrikes();
             _clearAllTokensDeathDesaturation();
             clearAllTokenShakes();
@@ -205,6 +207,7 @@ export class SplatterController {
 
         destroyToken(token) {
             if (token?.id) {
+                clearPendingTokenImpactDeferrals(token.id);
                 _cancelPendingStrikes(token.id);
                 cancelTokenShake(token.id);
             }
@@ -217,6 +220,7 @@ export class SplatterController {
                 deleteTokenTrackingState(id);
                 _recentTrailTokens.delete(id);
                 clearTokenBleed(id);
+                clearPendingTokenImpactDeferrals(id);
                 _cancelPendingStrikes(id);
                 cancelTokenShake(id);
             }
