@@ -116,9 +116,9 @@ export function resolveDecalResolution(
 ) {
     const area = Math.max(1, width * height);
     const byBudget = Math.sqrt(Math.max(1, texelBudget) / area);
-    const bySize = maxTextureSize / Math.max(1, width, height);
-    const budgeted = Math.max(minResolution, Math.min(MAX_DECAL_RESOLUTION, byBudget));
-    return Math.min(budgeted, bySize);
+    const maxPhysicalAxis = Math.min(4096, maxTextureSize || 4096);
+    const bySize = maxPhysicalAxis / Math.max(1, width, height);
+    return Math.min(bySize, Math.max(minResolution, Math.min(MAX_DECAL_RESOLUTION, byBudget)));
 }
 
 export function _maxTextureSize(renderer) {
@@ -352,27 +352,8 @@ export function shouldTokenSplatter(tokenOrDoc) {
     return true;
 }
 
-function _ensureLayerDisplayObjects() {
+function _ensureTransientDisplayObjects() {
     const baseElevation = _resolveActiveLevelElevation();
-
-    if (!splatterState.decalSprite || splatterState.decalSprite.destroyed || ("transform" in splatterState.decalSprite && !splatterState.decalSprite.transform)) {
-        splatterState.decalSprite = new PIXI.Sprite(splatterState.renderTexture);
-        splatterState.decalSprite.name = `${MODULE_ID}-decals`;
-        splatterState.decalSprite.position.set(splatterState.rtOrigin.x, splatterState.rtOrigin.y);
-        splatterState.decalSprite.alpha = 0.88;
-        splatterState.decalSprite.eventMode = "none";
-        splatterState.decalSprite.elevation = baseElevation;
-        splatterState.decalSprite.sortLayer = 350;
-        splatterState.decalSprite.sort = 999999;
-        splatterState.decalSprite.zIndex = 0;
-
-        splatterState.poolSprite = new PIXI.Sprite(splatterState.poolRenderTexture);
-        splatterState.poolSprite.name = `${MODULE_ID}-pool`;
-        splatterState.poolSprite.eventMode = "none";
-        if (typeof splatterState.decalSprite.addChild === "function") {
-            splatterState.decalSprite.addChild(splatterState.poolSprite);
-        }
-    }
 
     if (!splatterState.waterLayer || splatterState.waterLayer.destroyed || ("transform" in splatterState.waterLayer && !splatterState.waterLayer.transform)) {
         splatterState.waterLayer = ensureGraphicsCompat(new PIXI.Graphics());
@@ -400,6 +381,81 @@ function _ensureLayerDisplayObjects() {
             splatterState.flightLayer.addChild(splatterState.flightPoolLayer);
         }
         splatterState.flightLayer._poolGfx = splatterState.flightPoolLayer;
+    }
+}
+
+function _ensureLayerDisplayObjects() {
+    const baseElevation = _resolveActiveLevelElevation();
+
+    if (!splatterState.decalSprite || splatterState.decalSprite.destroyed || ("transform" in splatterState.decalSprite && !splatterState.decalSprite.transform)) {
+        splatterState.decalSprite = new PIXI.Sprite(splatterState.renderTexture);
+        splatterState.decalSprite.name = `${MODULE_ID}-decals`;
+        splatterState.decalSprite.position.set(splatterState.rtOrigin.x, splatterState.rtOrigin.y);
+        splatterState.decalSprite.alpha = 0.88;
+        splatterState.decalSprite.eventMode = "none";
+        splatterState.decalSprite.elevation = baseElevation;
+        splatterState.decalSprite.sortLayer = 350;
+        splatterState.decalSprite.sort = 999999;
+        splatterState.decalSprite.zIndex = 0;
+
+        splatterState.poolSprite = new PIXI.Sprite(splatterState.poolRenderTexture);
+        splatterState.poolSprite.name = `${MODULE_ID}-pool`;
+        splatterState.poolSprite.eventMode = "none";
+        if (typeof splatterState.decalSprite.addChild === "function") {
+            splatterState.decalSprite.addChild(splatterState.poolSprite);
+        }
+    }
+
+    _ensureTransientDisplayObjects();
+}
+
+/**
+ * Ensure transient PIXI.Graphics layers (`waterLayer`, `flightLayer`) exist and are
+ * attached to the canvas WITHOUT allocating any scene-sized RenderTexture.
+ */
+export function _ensureTransientLayers() {
+    if (typeof PIXI === "undefined") return;
+    _ensureTransientDisplayObjects();
+
+    const parent = canvas?.primary ?? canvas?.stage;
+    if (!parent || !splatterState.waterLayer || !splatterState.flightLayer) return;
+
+    const waterAttached = splatterState.waterLayer.parent === parent
+        && (!Array.isArray(parent.children) || parent.children.includes(splatterState.waterLayer));
+    const flightAttached = splatterState.flightLayer.parent === parent
+        && (!Array.isArray(parent.children) || parent.children.includes(splatterState.flightLayer));
+    if (waterAttached && flightAttached) return;
+
+    const baseElevation = _resolveActiveLevelElevation();
+    splatterState.waterLayer.elevation = baseElevation;
+    splatterState.flightLayer.elevation = baseElevation;
+
+    const tokenLayer = canvas.tokens;
+    if (tokenLayer && parent === canvas.stage && typeof parent.getChildIndex === "function") {
+        const idx = parent.getChildIndex(tokenLayer);
+        if (!waterAttached) parent.addChildAt(splatterState.waterLayer, Math.max(0, idx));
+        if (!flightAttached) parent.addChild(splatterState.flightLayer);
+    } else {
+        let insertIdx = Array.isArray(parent.children) ? parent.children.length : 0;
+        if (Array.isArray(parent.children) && parent.children.length > 0) {
+            const firstAboveIdx = parent.children.findIndex(
+                c => (c?.sortLayer ?? 0) >= 500 || (canvas.primary?.foreground && c === canvas.primary.foreground)
+            );
+            if (firstAboveIdx >= 0) {
+                insertIdx = firstAboveIdx;
+            } else if (canvas.primary?.background) {
+                const bgIdx = parent.children.indexOf(canvas.primary.background);
+                if (bgIdx >= 0) insertIdx = bgIdx + 1;
+            }
+        }
+        if (typeof parent.addChildAt === "function" && Array.isArray(parent.children)) {
+            if (!waterAttached) parent.addChildAt(splatterState.waterLayer, Math.min(insertIdx, parent.children.length));
+        } else {
+            if (!waterAttached) parent.addChild(splatterState.waterLayer);
+        }
+        if (!flightAttached) parent.addChild(splatterState.flightLayer);
+        parent.sortDirty = true;
+        if (typeof parent.sortChildren === "function") parent.sortChildren();
     }
 }
 
@@ -480,10 +536,7 @@ export function _initLayers() {
     splatterState.poolRenderTexture = PIXI.RenderTexture.create({ width: rtW, height: rtH, resolution });
     splatterState.decalSprite = null;
     splatterState.poolSprite = null;
-    splatterState.waterLayer = null;
-    splatterState.flightLayer = null;
-    splatterState.flightPoolLayer = null;
-
+    _ensureTransientLayers();
     _attachLayersToCanvas();
 }
 

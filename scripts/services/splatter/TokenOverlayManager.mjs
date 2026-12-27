@@ -30,7 +30,127 @@ import {
 import { syncTokenWaterLeak } from "./WaterWashoffManager.mjs";
 
 const ALPHA_GRID_SIZE = 64;
+export const MAX_POOLED_TOKEN_RT_PAIRS = 16;
+export const MAX_ACTIVE_TOKEN_OVERLAYS = 32;
+export const MAX_TOKEN_OVERLAY_AXIS_PX = 512;
+
+/** @type {Map<string, Array<{ rt: PIXI.RenderTexture, poolRt: PIXI.RenderTexture }>>} */
+const _tokenRtPool = new Map();
 let _refreshTokenBound = false;
+
+function _countPooledRtPairs() {
+    let total = 0;
+    for (const bucket of _tokenRtPool.values()) {
+        total += bucket.length;
+    }
+    return total;
+}
+
+export function getPooledTokenRtPairCount() {
+    return _countPooledRtPairs();
+}
+
+function _clearRtPair(rt, poolRt) {
+    const renderer = canvas?.app?.renderer;
+    if (!renderer || typeof PIXI === "undefined") return;
+    const clearGfx = new PIXI.Graphics();
+    if (rt && !rt.destroyed) _renderToTexture(renderer, clearGfx, rt, true);
+    if (poolRt && !poolRt.destroyed) _renderToTexture(renderer, clearGfx, poolRt, true);
+    clearGfx.destroy();
+}
+
+function _acquireTokenRtPair(w, h, resolution) {
+    const pw = Math.max(1, Math.round(w * resolution));
+    const ph = Math.max(1, Math.round(h * resolution));
+    const poolKey = `${pw}x${ph}`;
+    const bucket = _tokenRtPool.get(poolKey);
+    if (bucket) {
+        while (bucket.length > 0) {
+            const pair = bucket.pop();
+            if (pair?.rt && !pair.rt.destroyed && pair?.poolRt && !pair.poolRt.destroyed) {
+                if (bucket.length === 0) _tokenRtPool.delete(poolKey);
+                _clearRtPair(pair.rt, pair.poolRt);
+                return { rt: pair.rt, poolRt: pair.poolRt, poolKey };
+            }
+            _safeDestroyObj(pair?.poolRt, true);
+            _safeDestroyObj(pair?.rt, true);
+        }
+        if (bucket.length === 0) _tokenRtPool.delete(poolKey);
+    }
+
+    const rt = PIXI.RenderTexture.create({ width: w, height: h, resolution });
+    const poolRt = PIXI.RenderTexture.create({ width: w, height: h, resolution });
+    return { rt, poolRt, poolKey };
+}
+
+function _releaseTokenRtPair(entry) {
+    const rt = entry?.rt;
+    const poolRt = entry?.poolRt;
+    if (!rt || rt.destroyed || !poolRt || poolRt.destroyed) {
+        _safeDestroyObj(poolRt, true);
+        _safeDestroyObj(rt, true);
+        return;
+    }
+    if (_countPooledRtPairs() >= MAX_POOLED_TOKEN_RT_PAIRS) {
+        _safeDestroyObj(poolRt, true);
+        _safeDestroyObj(rt, true);
+        return;
+    }
+    const poolKey = entry.poolKey
+        ?? `${Math.max(1, Math.round((entry.w ?? 100) * (entry.resolution ?? TOKEN_OVERLAY_RESOLUTION)))}x${Math.max(1, Math.round((entry.h ?? 100) * (entry.resolution ?? TOKEN_OVERLAY_RESOLUTION)))}`;
+    _clearRtPair(rt, poolRt);
+    let bucket = _tokenRtPool.get(poolKey);
+    if (!bucket) {
+        bucket = [];
+        _tokenRtPool.set(poolKey, bucket);
+    }
+    bucket.push({ rt, poolRt });
+}
+
+function _destroyAllPooledTokenRts() {
+    for (const bucket of _tokenRtPool.values()) {
+        for (const pair of bucket) {
+            _safeDestroyObj(pair?.poolRt, true);
+            _safeDestroyObj(pair?.rt, true);
+        }
+    }
+    _tokenRtPool.clear();
+}
+
+function _touchTokenOverlay(tokenId, entry) {
+    if (!tokenId || !entry) return;
+    entry.lastUsedAt = _now();
+    if (_tokenOverlays.has(tokenId)) {
+        _tokenOverlays.delete(tokenId);
+        _tokenOverlays.set(tokenId, entry);
+    }
+}
+
+function _evictLruOverlayIfFull(excludeTokenId = null) {
+    while (_tokenOverlays.size >= MAX_ACTIVE_TOKEN_OVERLAYS) {
+        let evictId = null;
+        // Prefer evicting non-visible or destroyed tokens first
+        for (const [tid] of _tokenOverlays) {
+            if (tid === excludeTokenId) continue;
+            const tok = canvas?.tokens?.get?.(tid)
+                ?? canvas?.tokens?.placeables?.find?.(t => t.id === tid)
+                ?? null;
+            if (!tok || tok.visible === false || tok.destroyed || tok._destroyed) {
+                evictId = tid;
+                break;
+            }
+        }
+        if (!evictId) {
+            for (const [tid] of _tokenOverlays) {
+                if (tid === excludeTokenId) continue;
+                evictId = tid;
+                break;
+            }
+        }
+        if (!evictId) break;
+        clearTokenOverlay(evictId);
+    }
+}
 
 function _ensureRefreshTokenObserver() {
     if (_refreshTokenBound || typeof Hooks?.on !== "function") return;
@@ -133,7 +253,46 @@ export function syncDetachedTokenOverlay(token) {
     }
 
     const savedSpecs = Array.isArray(existing.stampedSpecs) ? existing.stampedSpecs.slice() : [];
-    clearTokenOverlay(token.id);
+    const canReuseInPlace = Boolean(
+        existing.rt
+        && !existing.rt.destroyed
+        && existing.poolRt
+        && !existing.poolRt.destroyed
+        && existing.sprite
+        && !existing.sprite.destroyed
+        && existing.mask
+        && !existing.mask.destroyed
+        && existing.dripGfx
+        && !existing.dripGfx.destroyed
+        && typeof token.addChild === "function"
+    );
+
+    if (canReuseInPlace) {
+        for (let i = _activeTokenDrips.length - 1; i >= 0; i--) {
+            if (_activeTokenDrips[i]?.tokenId === token.id) {
+                _activeTokenDrips.splice(i, 1);
+            }
+        }
+        _safeClearGfx(existing.dripGfx);
+        _clearRtPair(existing.rt, existing.poolRt);
+        if (existing.stampedSeeds instanceof Set) existing.stampedSeeds.clear();
+        else existing.stampedSeeds = new Set();
+        if (existing.stampedKeys instanceof Set) existing.stampedKeys.clear();
+        else existing.stampedKeys = new Set();
+        existing.stampedSpecs = [];
+        existing.woundCenters = [];
+
+        token.addChild(existing.mask);
+        token.addChild(existing.sprite);
+        token.addChild(existing.dripGfx);
+        _ensureOrderAboveVoidMesh(token, existing);
+        if (typeof token.sortChildren === "function") token.sortChildren();
+        syncTokenOverlayRotation(token);
+        _touchTokenOverlay(token.id, existing);
+    } else {
+        clearTokenOverlay(token.id);
+    }
+
     for (const s of savedSpecs) {
         stampTokenOverlay({
             ...s,
@@ -355,7 +514,34 @@ export function mopUpTokenOverlayMarks(token, maxToRemove = 2) {
         return { ...spec, dried: true };
     });
 
-    clearTokenOverlay(token.id);
+    const canReuseInPlace = Boolean(
+        entry.rt
+        && !entry.rt.destroyed
+        && entry.poolRt
+        && !entry.poolRt.destroyed
+        && entry.sprite
+        && !entry.sprite.destroyed
+    );
+
+    if (canReuseInPlace) {
+        for (let i = _activeTokenDrips.length - 1; i >= 0; i--) {
+            if (_activeTokenDrips[i]?.tokenId === token.id) {
+                _activeTokenDrips.splice(i, 1);
+            }
+        }
+        _safeClearGfx(entry.dripGfx);
+        _clearRtPair(entry.rt, entry.poolRt);
+        if (entry.stampedSeeds instanceof Set) entry.stampedSeeds.clear();
+        else entry.stampedSeeds = new Set();
+        if (entry.stampedKeys instanceof Set) entry.stampedKeys.clear();
+        else entry.stampedKeys = new Set();
+        entry.stampedSpecs = [];
+        entry.woundCenters = [];
+        _touchTokenOverlay(token.id, entry);
+    } else {
+        clearTokenOverlay(token.id);
+    }
+
     for (const s of kept) {
         stampTokenOverlay({
             ...s,
@@ -423,8 +609,7 @@ export function clearTokenOverlay(tokenOrId) {
     _safeDestroyObj(entry.poolSprite);
     _safeDestroyObj(entry.sprite);
     _safeDestroyObj(entry.mask);
-    _safeDestroyObj(entry.poolRt, true);
-    _safeDestroyObj(entry.rt, true);
+    _releaseTokenRtPair(entry);
     _tokenOverlays.delete(tokenId);
 }
 
@@ -475,6 +660,7 @@ export function clearTokenMarks() {
         _safeDestroyObj(entry.rt, true);
     }
     _tokenOverlays.clear();
+    _destroyAllPooledTokenRts();
 }
 
 export function _stepTokenDrips(now, dtScale = 1.0, elapsedMs = 0) {
@@ -738,6 +924,7 @@ function _ensureTokenOverlay(token, explicitRingRadius = null) {
     if (isAttached) {
         _ensureOrderAboveVoidMesh(token, existing);
         syncTokenOverlayRotation(token);
+        _touchTokenOverlay(token.id, existing);
         return existing;
     }
     if (existing) {
@@ -746,10 +933,11 @@ function _ensureTokenOverlay(token, explicitRingRadius = null) {
         _safeDestroyObj(existing.poolSprite);
         _safeDestroyObj(existing.sprite);
         _safeDestroyObj(existing.mask);
-        _safeDestroyObj(existing.poolRt, true);
-        _safeDestroyObj(existing.rt, true);
+        _releaseTokenRtPair(existing);
         _tokenOverlays.delete(token.id);
     }
+
+    _evictLruOverlayIfFull(token.id);
 
     const gridSize = canvas?.grid?.size ?? 100;
     const doc = token.document ?? token;
@@ -761,8 +949,8 @@ function _ensureTokenOverlay(token, explicitRingRadius = null) {
         ? Math.max(w, h) * 0.49
         : Math.min(Math.min(w, h) * 0.46, ringRadius * 0.96);
 
-    const rt = PIXI.RenderTexture.create({ width: w, height: h, resolution: TOKEN_OVERLAY_RESOLUTION });
-    const poolRt = PIXI.RenderTexture.create({ width: w, height: h, resolution: TOKEN_OVERLAY_RESOLUTION });
+    const resolution = Math.min(TOKEN_OVERLAY_RESOLUTION, MAX_TOKEN_OVERLAY_AXIS_PX / Math.max(1, w, h));
+    const { rt, poolRt, poolKey } = _acquireTokenRtPair(w, h, resolution);
     const sprite = new PIXI.Sprite(rt);
     sprite.name = `${MODULE_ID}-token-marks`;
     sprite.alpha = 0.90;
@@ -820,7 +1008,21 @@ function _ensureTokenOverlay(token, explicitRingRadius = null) {
         token.sortChildren();
     }
 
-    const entry = { rt, poolRt, sprite, poolSprite, dripGfx, mask, w, h, ringRadius, alphaData };
+    const entry = {
+        rt,
+        poolRt,
+        poolKey,
+        resolution,
+        sprite,
+        poolSprite,
+        dripGfx,
+        mask,
+        w,
+        h,
+        ringRadius,
+        alphaData,
+        lastUsedAt: _now()
+    };
     _tokenOverlays.set(token.id, entry);
     _ensureRefreshTokenObserver();
     syncTokenOverlayRotation(token);

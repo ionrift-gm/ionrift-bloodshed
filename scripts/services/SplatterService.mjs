@@ -119,6 +119,9 @@ splatterState.bindTickerFn = _bindTicker;
 export function spawnSplatter(opts) {
     if (!opts || typeof opts.x !== "number" || typeof opts.y !== "number") return;
 
+    const bioKey = opts.biology || (opts.actor || opts.token ? resolveBiologyKey(opts.actor ?? null, opts.token ?? null) : "humanoid");
+    if (bioKey === "incorporeal") return;
+
     if (!splatterState.renderTexture || splatterState.renderTexture.destroyed) {
         destroySplatter();
     }
@@ -132,8 +135,6 @@ export function spawnSplatter(opts) {
     syncSplatterLayerElevation(opts.levelElevation ?? null, tokElev);
 
     const rng = createSeededRng(opts.seed);
-    const bioKey = opts.biology || (opts.actor || opts.token ? resolveBiologyKey(opts.actor ?? null, opts.token ?? null) : "humanoid");
-    if (bioKey === "incorporeal") return;
 
     const palette = opts.palette || resolvePalette(bioKey);
     const weightCfg = resolveHitWeight(opts);
@@ -294,6 +295,9 @@ export function spawnSplatter(opts) {
 export function spawnTrailSegment(opts) {
     if (!opts || !Array.isArray(opts.points) || opts.points.length < 2) return;
 
+    const bioKey = opts.biology || (opts.actor || opts.token ? resolveBiologyKey(opts.actor ?? null, opts.token ?? null) : "humanoid");
+    if (bioKey === "incorporeal") return;
+
     if (!splatterState.renderTexture || splatterState.renderTexture.destroyed) {
         destroySplatter();
     }
@@ -307,8 +311,6 @@ export function spawnTrailSegment(opts) {
     syncSplatterLayerElevation(opts.levelElevation ?? null, tokElev);
 
     const rng = createSeededRng(opts.seed);
-    const bioKey = opts.biology || (opts.actor || opts.token ? resolveBiologyKey(opts.actor ?? null, opts.token ?? null) : "humanoid");
-    if (bioKey === "incorporeal") return;
 
     const palette = opts.palette || resolvePalette(bioKey);
     const scaleCfg = resolveScaleProfile(opts.scaleMode);
@@ -369,6 +371,12 @@ export function spawnTrailSegment(opts) {
  */
 export function bakeHistoryBatch(events, options = {}) {
     if (!Array.isArray(events) || !events.length) return;
+    const activeLevelId = options.levelId !== undefined
+        ? options.levelId
+        : (canvas?.level?.id ?? null);
+    const levelEvents = events.filter((ev) => ev && !(activeLevelId && ev.lvl && ev.lvl !== activeLevelId));
+    if (levelEvents.length === 0) return;
+
     if (!splatterState.renderTexture || splatterState.renderTexture.destroyed) {
         destroySplatter();
     }
@@ -376,9 +384,6 @@ export function bakeHistoryBatch(events, options = {}) {
     if (!splatterState.renderTexture || !canvas?.app?.renderer) return;
 
     syncSplatterLayerElevation(options.levelElevation ?? null, null);
-    const activeLevelId = options.levelId !== undefined
-        ? options.levelId
-        : (canvas?.level?.id ?? null);
 
     const scaleMode = options.scaleMode || "visceral";
     const moreBlood = Boolean(options.moreBlood);
@@ -391,7 +396,6 @@ export function bakeHistoryBatch(events, options = {}) {
     const ox = splatterState.rtOrigin.x;
     const oy = splatterState.rtOrigin.y;
     const replayCarry = new Map();
-    const levelEvents = events.filter((ev) => ev && !(activeLevelId && ev.lvl && ev.lvl !== activeLevelId));
     const boundedEvents = levelEvents.length > MAX_HISTORY_EVENTS
         ? levelEvents.slice(-MAX_HISTORY_EVENTS)
         : levelEvents;

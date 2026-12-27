@@ -45,7 +45,7 @@ import {
     _enqueueWaterPlume,
     _enqueueShoreSeepage,
     shouldTokenSplatter,
-    _initLayers
+    _ensureTransientLayers
 } from "./SplatterLayerState.mjs";
 import {
     stampTokenOverlay,
@@ -140,8 +140,8 @@ function _tokenHasOnlyDriedStains(tokenId) {
 
 function _spawnWashRinsePlume(tokenId, cx, cy, tokenRadius, palette, wq, stageIndex = 1, sizeMultiplier = 1.0) {
     if (!wq?.inWater || !palette || palette.material === "dry") return;
-    if (!splatterState.renderTexture || !splatterState.waterLayer || splatterState.waterLayer.destroyed) {
-        _initLayers();
+    if (!splatterState.waterLayer || splatterState.waterLayer.destroyed) {
+        _ensureTransientLayers();
     }
     const seedNum = Array.from(`${tokenId}:${Math.round(cx)}:${Math.round(cy)}`).reduce(
         (acc, ch) => ((acc * 37 + ch.charCodeAt(0)) % 2147483646),
@@ -318,8 +318,8 @@ export function syncTokenWaterLeak(tokenOrId, explicitWaterZones = null) {
             existingWash.tokenRadius = tokenRadius;
             existingWash.wq = wq;
         } else {
-            if (!splatterState.renderTexture || !splatterState.waterLayer || splatterState.waterLayer.destroyed) {
-                _initLayers();
+            if (!splatterState.waterLayer || splatterState.waterLayer.destroyed) {
+                _ensureTransientLayers();
             }
             _activeWaterWashoffs.set(tokenId, {
                 tokenId,
@@ -380,8 +380,8 @@ export function syncTokenWaterLeak(tokenOrId, explicitWaterZones = null) {
     }, createSeededRng(seedNum));
 
     if (leakSpec) {
-        if (!splatterState.renderTexture || !splatterState.waterLayer || splatterState.waterLayer.destroyed) {
-            _initLayers();
+        if (!splatterState.waterLayer || splatterState.waterLayer.destroyed) {
+            _ensureTransientLayers();
         }
         leakSpec.fadingOut = false;
         _enqueueShoreSeepage(leakSpec, _now());

@@ -17,7 +17,8 @@ import {
     syncSplatterLayerElevation,
     syncDetachedTokenOverlay,
     syncTokenWaterLeak,
-    syncTokenOverlayRotation
+    syncTokenOverlayRotation,
+    clearTokenOverlay
 } from "./SplatterService.mjs";
 import {
     getActorWounds,
@@ -207,6 +208,7 @@ export class SplatterController {
 
         destroyToken(token) {
             if (token?.id) {
+                clearTokenOverlay(token.id);
                 clearPendingTokenImpactDeferrals(token.id);
                 _cancelPendingStrikes(token.id);
                 cancelTokenShake(token.id);
@@ -217,6 +219,7 @@ export class SplatterController {
         deleteToken(tokenDoc) {
             const id = tokenDoc?.id ?? tokenDoc?._id;
             if (id) {
+                clearTokenOverlay(id);
                 deleteTokenTrackingState(id);
                 _recentTrailTokens.delete(id);
                 clearTokenBleed(id);
