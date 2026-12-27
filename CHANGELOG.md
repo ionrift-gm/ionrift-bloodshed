@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.0.2] - 2026-12-27
+
+- Reduced graphics memory usage on large maps and busy encounters.
+- Cleared lingering token wounds when tokens are deleted from a scene.
+
 ## [1.0.1] - 2026-12-06
 
 - Fixed a bug causing particles and floor stains to stop at cap, causing no new blood to be shed.
