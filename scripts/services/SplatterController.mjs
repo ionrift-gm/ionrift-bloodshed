@@ -64,6 +64,7 @@ import {
     _actorKey,
     _findTokenForActor,
     _resolveAttacker,
+    _isSuppressedHpUpdate,
     _extractDamageType,
     _touchesHp,
     _readActorHp,
@@ -233,7 +234,7 @@ export class SplatterController {
         },
 
         async "dnd5e.applyDamage"(actor, damageApplied, options) {
-            if (!_isAnyImpactEnabled()) return;
+            if (!_isAnyImpactEnabled() || _isSuppressedHpUpdate(options)) return;
             const amount = typeof damageApplied === "number" ? damageApplied : Number(damageApplied?.total ?? 1);
             if (amount < 0) {
                 const targetToken = _findTokenForActor(actor);
@@ -342,6 +343,7 @@ export class SplatterController {
             if (typeof newHp === "number") {
                 recordKnownActorHp(key, newHp);
             }
+            if (_isSuppressedHpUpdate(options)) return;
 
             if (targetToken && typeof newHp === "number" && newHp > 0) {
                 _syncTokenDeathDesaturation(targetToken, actor);

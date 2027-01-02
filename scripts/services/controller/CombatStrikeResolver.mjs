@@ -236,8 +236,17 @@ export function _findTokenForActor(actor) {
     return canvas.tokens.placeables.find(t => t.actor?.id === actor.id) ?? null;
 }
 
+export function _isSuppressedHpUpdate(options) {
+    return Boolean(
+        options?.ionriftInternalRest
+        || options?.bloodshedIgnore
+        || options?._bloodshedIgnore
+    );
+}
+
 export function _resolveAttacker(targetActor, targetToken, options = {}) {
     if (!targetActor && !targetToken) return null;
+    if (options?.noAttacker || options?.ionriftRestEvent) return null;
     const targetTokenId = targetToken?.id ?? targetActor?.token?.id;
     const targetActorId = targetActor?.id ?? targetToken?.actor?.id;
 
@@ -354,13 +363,13 @@ const WEAPON_GROUP_DAMAGE_MAP = {
 
 export function _normalizeWeaponShape(damageType) {
     const d = String(damageType ?? "").toLowerCase().trim();
-    if (d === "bludgeoning" || d === "blunt" || d === "crushing" || d === "force" || d === "sonic" || d === "thunder") {
-        return "bludgeoning";
+    if (d === "slashing" || d === "slash" || d === "cutting" || d === "cut" || d === "bleed" || d === "rend") {
+        return "slashing";
     }
     if (d === "piercing" || d === "puncture" || d === "impale") {
         return "piercing";
     }
-    return "slashing";
+    return "bludgeoning";
 }
 
 export function _inferDamageTypeFromText(text) {
@@ -524,7 +533,7 @@ export function _extractMessageDamageType(msg) {
 }
 
 export function _extractDamageType(options, attackerToken = null) {
-    const types = options?.damageTypes ?? options?.type ?? options?.damageType;
+    const types = options?.damageTypes ?? options?.type ?? options?.damageType ?? options?.ionriftDamageType;
     if (Array.isArray(types) && types.length) return String(types[0]).toLowerCase().trim();
     if (typeof types === "string" && types.trim()) return types.toLowerCase().trim();
     if (types instanceof Set && types.size) return String([...types][0]).toLowerCase().trim();
@@ -534,34 +543,36 @@ export function _extractDamageType(options, attackerToken = null) {
         if (fromOptItem) return fromOptItem;
     }
 
-    // Check recent PF2e / D&D5e combat chat messages (up to 120 seconds)
-    const recentMessages = game.messages?.contents?.slice?.(-8)?.reverse?.() ?? [];
-    const now = Date.now();
-    for (const msg of recentMessages) {
-        if (msg?.timestamp && (now - msg.timestamp > 120000)) break;
-        const extracted = _extractMessageDamageType(msg);
-        if (extracted) return extracted;
-    }
-
-    // Fallback to attacker token's held/primary weapon when HP is adjusted manually without a roll card
-    const attackerActor = attackerToken?.actor;
-    if (attackerActor) {
-        // PF2e actor.system.actions (Strikes)
-        const actions = attackerActor.system?.actions;
-        if (Array.isArray(actions) && actions.length > 0) {
-            const readyAction = actions.find(a => a?.ready && a?.item) ?? actions[0];
-            const fromAction = _extractItemDamageType(readyAction?.item ?? readyAction);
-            if (fromAction) return fromAction;
+    if (!options?.noAttacker && !options?.ionriftRestEvent) {
+        // Check recent PF2e / D&D5e combat chat messages (up to 120 seconds)
+        const recentMessages = game.messages?.contents?.slice?.(-8)?.reverse?.() ?? [];
+        const now = Date.now();
+        for (const msg of recentMessages) {
+            if (msg?.timestamp && (now - msg.timestamp > 120000)) break;
+            const extracted = _extractMessageDamageType(msg);
+            if (extracted) return extracted;
         }
-        // Equipped weapon items on actor
-        const items = attackerActor.items ? Array.from(attackerActor.items) : [];
-        const weapons = items.filter(i => i?.type === "weapon" || i?.type === "melee");
-        const equipped = weapons.find(w => w.system?.equipped?.carryType === "held" || w.system?.equipped === true) ?? weapons[0];
-        const fromWeapon = _extractItemDamageType(equipped);
-        if (fromWeapon) return fromWeapon;
+
+        // Fallback to attacker token's held/primary weapon when HP is adjusted manually without a roll card
+        const attackerActor = attackerToken?.actor;
+        if (attackerActor) {
+            // PF2e actor.system.actions (Strikes)
+            const actions = attackerActor.system?.actions;
+            if (Array.isArray(actions) && actions.length > 0) {
+                const readyAction = actions.find(a => a?.ready && a?.item) ?? actions[0];
+                const fromAction = _extractItemDamageType(readyAction?.item ?? readyAction);
+                if (fromAction) return fromAction;
+            }
+            // Equipped weapon items on actor
+            const items = attackerActor.items ? Array.from(attackerActor.items) : [];
+            const weapons = items.filter(i => i?.type === "weapon" || i?.type === "melee");
+            const equipped = weapons.find(w => w.system?.equipped?.carryType === "held" || w.system?.equipped === true) ?? weapons[0];
+            const fromWeapon = _extractItemDamageType(equipped);
+            if (fromWeapon) return fromWeapon;
+        }
     }
 
-    return "slashing";
+    return "bludgeoning";
 }
 
 export function _touchesHp(changes) {
